@@ -178,10 +178,20 @@ export class NovelProjectStore {
     }
 
     if (canon) {
-      writeFileSync(join(dir, 'narrative-graph.json'), JSON.stringify(canon, null, 2), 'utf8');
+      // Fail closed: a graph that cannot be parsed back is not written. Persisting an invalid
+      // graph locks the project for every later read (narrativeGraphSchema rejects the file).
+      writeFileSync(
+        join(dir, 'narrative-graph.json'),
+        JSON.stringify(narrativeGraphSchema.parse(canon), null, 2),
+        'utf8',
+      );
     }
     if (mechanics) {
-      writeFileSync(join(dir, 'mechanics-ledger.json'), JSON.stringify(mechanics, null, 2), 'utf8');
+      writeFileSync(
+        join(dir, 'mechanics-ledger.json'),
+        JSON.stringify(mechanicsLedgerSchema.parse(mechanics), null, 2),
+        'utf8',
+      );
     }
   }
 
@@ -190,7 +200,7 @@ export class NovelProjectStore {
     mkdirSync(snapDir, { recursive: true });
     writeFileSync(
       join(snapDir, `canon-ch-${String(chapterNo).padStart(4, '0')}.json`),
-      JSON.stringify(canon, null, 2),
+      JSON.stringify(narrativeGraphSchema.parse(canon), null, 2),
       'utf8',
     );
   }

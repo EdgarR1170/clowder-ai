@@ -396,9 +396,13 @@ export function applyCommittedChapterDelta(params: {
       }
     }
 
+    // Chapter numbers are 1-based. A Step-3 dissection runs before chapter 1 exists
+    // (chapterNo = 0); clamping keeps the persisted graph schema-valid instead of writing
+    // plantedChapter 0, which makes every later read fail narrativeGraphSchema validation.
+    const chapterNo = Math.max(1, params.chapterNo);
     for (const clue of params.delta.plantedForeshadowings) {
       if (!nextGraph.foreshadowings.some((f) => f.id === clue.id)) {
-        nextGraph.foreshadowings.push({ ...clue, plantedChapter: params.chapterNo });
+        nextGraph.foreshadowings.push({ ...clue, plantedChapter: chapterNo });
       }
     }
 
@@ -406,7 +410,7 @@ export function applyCommittedChapterDelta(params: {
       const target = nextGraph.foreshadowings.find((f) => f.id === resolvedId);
       if (target) {
         target.status = 'resolved';
-        target.resolvedChapter = params.chapterNo;
+        target.resolvedChapter = chapterNo;
       }
     }
 

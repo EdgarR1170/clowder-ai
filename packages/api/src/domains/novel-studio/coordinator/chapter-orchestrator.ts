@@ -1039,11 +1039,15 @@ export class ChapterOrchestrator {
 
     this.mergeDissectionIntoCanon(bundle.canon, parsedReport, project.seedChapterCount);
     if (input.stateDelta) {
+      const delta = chapterStateDeltaSchema.parse(input.stateDelta);
       const applied = applyCommittedChapterDelta({
         chapterNo: project.seedChapterCount,
         graph: bundle.canon,
         mechanics: bundle.mechanics,
-        delta: chapterStateDeltaSchema.parse(input.stateDelta),
+        // Step 3 runs before chapter 1 exists, and mergeDissectionIntoCanon already recorded the
+        // report's planted hooks as clues. Replaying the same hooks from the delta would duplicate
+        // the ledger, so the pre-chapter delta only carries the non-hook state updates.
+        delta: project.seedChapterCount >= 1 ? delta : { ...delta, plantedForeshadowings: [] },
       });
       bundle.canon = applied.nextGraph;
       bundle.mechanics = applied.nextMechanics;
