@@ -41,7 +41,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })));
 });
 
-for (const pluginId of ['official.chatgpt-dot']) {
+for (const pluginId of ['official.chatgpt-dot', 'official.uu-remote']) {
   test(`${pluginId}: offline candidate and installed icon use the same verified archive`, async () => {
     const manifest = OFFICIAL_BUNDLED_MANIFESTS.find((candidate) => candidate.pluginId === pluginId);
     const entry = OFFICIAL_PLUGIN_CATALOG.find((candidate) => candidate.pluginId === pluginId);
@@ -57,7 +57,7 @@ for (const pluginId of ['official.chatgpt-dot']) {
     const discovery = await new OfficialPluginManagerCatalogAdapter(provider, OFFICIAL_BUNDLED_MANIFESTS).snapshot();
     assert.deepEqual(
       discovery.candidates.map((candidate) => candidate.pluginId).sort(),
-      ['official.chatgpt-dot'],
+      ['official.chatgpt-dot', 'official.uu-remote'],
       'the production Host bundle list discovers all registered candidates even while registry is offline',
     );
     assert.deepEqual(discovery.candidates.find((candidate) => candidate.pluginId === pluginId).icon, manifest.icon);

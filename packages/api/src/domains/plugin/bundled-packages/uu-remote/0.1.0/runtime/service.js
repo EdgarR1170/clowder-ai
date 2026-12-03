@@ -1,0 +1,357 @@
+import { decideHubApproval, listPendingDecisions, resolveUserMention, respondRuntimeInteraction } from './decisions.js';
+
+export const DEFAULT_REMOTE_PORT = 48125;
+export const FORBIDDEN_PORTS = new Set([3001, 3002, 3003, 3004, 3011, 3012, 5102, 6379, 6397, 6398, 6399]);
+export const DEFAULT_QUICK_PHRASES = ['继续推进', '按推荐方案执行', '跑测试并汇报', '汇总当前进度', '先暂停等我回电脑'];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function inferCatFamily(cat) {
+  const hay = `${cat.catId ?? ''} ${cat.breed ?? ''} ${cat.name ?? ''} ${cat.model ?? ''}`.toLowerCase();
+  if (hay.includes('opus') || hay.includes('claude') || hay.includes('ragdoll') || hay.includes('布偶')) {
+    return 'ragdoll';
+  }
+  if (hay.includes('codex') || hay.includes('gpt') || hay.includes('maine') || hay.includes('缅因')) {
+    return 'mainecoon';
+  }
+  if (hay.includes('gemini') || hay.includes('siamese') || hay.includes('暹罗')) {
+    return 'siamese';
+  }
+  return 'turkish-van';
+}
+
+function formatRoutingReason(reason) {
+  if (!reason || typeof reason !== 'object') return '服务端路由预览';
+  const kind = reason.kind === 'thread_policy' ? reason.baseKind : reason.kind;
+  if (kind === 'explicit_mention') return '按你的 @提及 路由';
+  if (kind === 'reply_target') return '延续你回复的猫猫';
+  if (kind === 'recent_speaker' || kind === 'continuation') return '延续当前负责的猫猫';
+  if (kind === 'preferred_cats') return '按会话偏好猫猫路由';
+  return '服务端自动路由预览';
+}
+
+function splitCollapsibleContent(rawContent) {
+  const text = String(rawContent ?? '').trim();
+  const lines = text.split('\n');
+  const hasCodeFence = text.includes('```');
+  const isLong = lines.length > 10 || text.length > 420 || (hasCodeFence && lines.length > 6);
+  if (!isLong) {
+    return { preview: text, full: null, lineCount: lines.length, collapsed: false };
+  }
+  const previewLines = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (line.trimStart().startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && line.trim()) previewLines.push(line.trim());
+    if (previewLines.length >= 4) break;
+  }
+  const preview =
+    previewLines.length > 0 ? previewLines.join('\n').slice(0, 260) : lines.slice(0, 4).join('\n').slice(0, 260);
+  return {
+    preview: `${preview}${preview.endsWith('…') ? '' : '…'}`,
+    full: text,
+    lineCount: lines.length,
+    collapsed: true,
+  };
+}
+
+export async function readValidatedConfig(configPort, listenPortOverride) {
+  const rawPort = listenPortOverride ?? (await configPort.get('port').catch(() => undefined));
+  let port = DEFAULT_REMOTE_PORT;
+  if (rawPort !== undefined && rawPort !== null && rawPort !== '') {
+    port = Number(rawPort);
+  }
+  if (
+    listenPortOverride !== 0 &&
+    (!Number.isInteger(port) || port < 1024 || port > 65535 || FORBIDDEN_PORTS.has(port))
+  ) {
+    return {
+      ok: false,
+      error: `端口 ${String(rawPort)} 不可用：请填写 1024–65535 之间且避开 Clowder / Redis 保留端口（默认 ${DEFAULT_REMOTE_PORT}）`,
+    };
+  }
+  const rawHold = await configPort.get('holdToApproveMs').catch(() => undefined);
+  const holdNum = rawHold === undefined || rawHold === null || rawHold === '' ? 600 : Number(rawHold);
+  const holdToApproveMs = Number.isFinite(holdNum) ? Math.max(0, Math.min(3000, Math.round(holdNum))) : 600;
+
+  const rawPhrases = await configPort.get('quickPhrases').catch(() => undefined);
+  const parsedPhrases =
+    typeof rawPhrases === 'string' && rawPhrases.trim()
+      ? rawPhrases
+          .split(/[,，\n]/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .slice(0, 10)
+      : DEFAULT_QUICK_PHRASES;
+
+  return {
+    ok: true,
+    port,
+    holdToApproveMs,
+    quickPhrases: parsedPhrases.length > 0 ? parsedPhrases : DEFAULT_QUICK_PHRASES,
+  };
+}
+
+export class RemoteWorkspaceService {
+  #catsCache = { at: 0, list: [], names: new Map(), avatars: new Map() };
+
+  constructor(options) {
+    this.host = options.host;
+    this.upstream = options.upstream;
+    this.serverStatus = options.serverStatus;
+    this.openWindow = options.openWindow;
+    this.listenPortOverride = options.listenPortOverride;
+  }
+
+  async #loadCats(force = false) {
+    if (!force && Date.now() - this.#catsCache.at < 15_000 && this.#catsCache.list.length > 0) {
+      return this.#catsCache;
+    }
+    const res = await this.upstream.json('GET', '/api/cats').catch(() => ({ cats: [] }));
+    const rawCats = Array.isArray(res?.cats) ? res.cats : [];
+    const names = new Map();
+    const avatars = new Map();
+    const list = rawCats.map((cat) => {
+      const catId = String(cat.catId ?? cat.id ?? '');
+      const name = String(cat.nickname ?? cat.displayName ?? cat.name ?? catId);
+      names.set(catId, name);
+      if (typeof cat.avatar === 'string' && cat.avatar.startsWith('/')) avatars.set(catId, cat.avatar);
+      return {
+        catId,
+        name,
+        family: inferCatFamily(cat),
+        available: cat.available !== false,
+        hasAvatar: typeof cat.avatar === 'string' && cat.avatar.startsWith('/'),
+      };
+    });
+    this.#catsCache = { at: Date.now(), list, names, avatars };
+    return this.#catsCache;
+  }
+
+  async activity() {
+    const cats = await this.#loadCats();
+    const [decisions, execRes] = await Promise.all([
+      listPendingDecisions(this.upstream, cats.names, new Map()).catch(() => []),
+      this.upstream.json('GET', '/api/executions/active?scope=all').catch(() => ({ executions: [] })),
+    ]);
+    const executions = Array.isArray(execRes?.executions) ? execRes.executions : [];
+    return {
+      decisionCount: decisions.length,
+      runningCount: executions.length,
+    };
+  }
+
+  async dashboard(input = {}) {
+    const cfg = await readValidatedConfig(this.host.config, this.listenPortOverride);
+    const cats = await this.#loadCats();
+    const [threadsRes, execRes] = await Promise.all([
+      this.upstream.json('GET', '/api/threads?limit=40').catch(() => ({ threads: [] })),
+      this.upstream.json('GET', '/api/executions/active?scope=all').catch(() => ({ executions: [] })),
+    ]);
+    const rawThreads = Array.isArray(threadsRes?.threads) ? threadsRes.threads : [];
+    const threadTitles = new Map();
+    for (const t of rawThreads) {
+      if (t?.id) threadTitles.set(t.id, String(t.title ?? '').trim() || '未命名对话');
+    }
+    const decisions = await listPendingDecisions(this.upstream, cats.names, threadTitles);
+    const rawExecs = Array.isArray(execRes?.executions) ? execRes.executions : [];
+    const now = Date.now();
+    const activeExecutions = rawExecs.map((ex) => ({
+      executionId: String(ex.executionId ?? ex.id ?? ''),
+      invocationId: String(ex.invocationId ?? ex.executionId ?? ''),
+      threadId: String(ex.threadId ?? ''),
+      threadTitle: threadTitles.get(ex.threadId) ?? '当前对话',
+      catId: String(ex.catId ?? ''),
+      catName: cats.names.get(ex.catId) ?? String(ex.catId ?? '猫猫'),
+      statusText: String(ex.phaseLabel ?? ex.currentTool ?? ex.status ?? '正在推进任务'),
+      elapsedSec: ex.startedAt ? Math.max(1, Math.round((now - Number(ex.startedAt)) / 1000)) : null,
+    }));
+
+    const runningByThread = new Set(activeExecutions.map((e) => e.threadId));
+    const decisionByThread = new Set(decisions.map((d) => d.threadId).filter(Boolean));
+    const threads = rawThreads
+      .map((t) => ({
+        id: String(t.id),
+        title: threadTitles.get(t.id) ?? '未命名对话',
+        updatedAt: Number(t.updatedAt ?? t.createdAt ?? 0),
+        pinned: Boolean(t.pinned),
+        hasDecision: decisionByThread.has(t.id),
+        isRunning: runningByThread.has(t.id),
+      }))
+      .sort((a, b) => {
+        if (a.hasDecision !== b.hasDecision) return a.hasDecision ? -1 : 1;
+        if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
+        return b.updatedAt - a.updatedAt;
+      });
+
+    const requestedThreadId = typeof input?.threadId === 'string' ? input.threadId : null;
+    const selectedThreadId =
+      (requestedThreadId && threads.some((t) => t.id === requestedThreadId) ? requestedThreadId : null) ??
+      decisions.find((d) => d.threadId && threads.some((t) => t.id === d.threadId))?.threadId ??
+      activeExecutions.find((e) => threads.some((t) => t.id === e.threadId))?.threadId ??
+      threads[0]?.id ??
+      null;
+
+    const activeThread = selectedThreadId ? await this.threadDetail({ threadId: selectedThreadId }) : null;
+
+    return {
+      server: this.serverStatus(),
+      config: {
+        holdToApproveMs: cfg.ok ? cfg.holdToApproveMs : 600,
+        quickPhrases: cfg.ok ? cfg.quickPhrases : DEFAULT_QUICK_PHRASES,
+      },
+      counts: {
+        decisions: decisions.length,
+        running: activeExecutions.length,
+      },
+      decisions,
+      activeExecutions,
+      threads,
+      cats: cats.list.filter((c) => c.available),
+      activeThread,
+    };
+  }
+
+  async threadDetail(input = {}) {
+    const threadId = typeof input?.threadId === 'string' ? input.threadId.trim() : '';
+    if (!threadId) throw new Error('请选择对话线程');
+    const limit = Math.max(5, Math.min(40, Number(input?.limit ?? 20)));
+    const before =
+      typeof input?.before === 'string' && input.before ? `&before=${encodeURIComponent(input.before)}` : '';
+    const cats = await this.#loadCats();
+    const [threadInfo, msgRes] = await Promise.all([
+      this.upstream.json('GET', `/api/threads/${encodeURIComponent(threadId)}`).catch(() => null),
+      this.upstream.json('GET', `/api/messages?threadId=${encodeURIComponent(threadId)}&limit=${limit}${before}`),
+    ]);
+    const catById = new Map(cats.list.map((c) => [c.catId, c]));
+    const rawMessages = Array.isArray(msgRes?.messages) ? msgRes.messages : [];
+    const messages = rawMessages
+      .filter((m) => m && (m.lifecycle?.status !== 'processing' || String(m.content ?? '').trim()))
+      .map((m) => {
+        const senderId = String(m.catId ?? m.senderId ?? m.userId ?? '');
+        const isUser = m.role === 'user' || (!m.catId && m.sender !== 'cat' && m.from?.kind !== 'agent');
+        const cat = !isUser ? (catById.get(senderId) ?? catById.get(String(m.sender ?? ''))) : null;
+        const shaped = splitCollapsibleContent(m.content ?? '');
+        return {
+          id: String(m.id ?? m.messageId ?? ''),
+          role: isUser ? 'user' : 'cat',
+          senderName: isUser ? '你' : (cat?.name ?? cats.names.get(senderId) ?? (senderId || '猫猫')),
+          catId: cat?.catId ?? (isUser ? null : senderId || null),
+          family: cat?.family ?? 'ragdoll',
+          hasAvatar: Boolean(cat?.hasAvatar),
+          timestamp: Number(m.timestamp ?? m.createdAt ?? 0),
+          ...shaped,
+        };
+      });
+
+    return {
+      id: threadId,
+      title: String(threadInfo?.title ?? '').trim() || '当前对话',
+      hasMore: Boolean(msgRes?.hasMore),
+      nextBefore: typeof msgRes?.historyPageCursor === 'string' ? msgRes.historyPageCursor : null,
+      messages,
+    };
+  }
+
+  async routingPreview(input = {}) {
+    const threadId = typeof input?.threadId === 'string' ? input.threadId.trim() : '';
+    const content = typeof input?.content === 'string' ? input.content : '';
+    if (!threadId) return { targetCats: [], targetNames: [], reasonLabel: '请先选择对话' };
+    const cats = await this.#loadCats();
+    const res = await this.upstream
+      .json('POST', '/api/routing/preview', { scope: 'thread', threadId, content })
+      .catch(() => null);
+    const targetCats = Array.isArray(res?.targetCats) ? res.targetCats.map(String) : [];
+    return {
+      targetCats,
+      targetNames: targetCats.map((id) => cats.names.get(id) ?? id),
+      reasonLabel: formatRoutingReason(res?.reason),
+    };
+  }
+
+  async sendMessage(input = {}) {
+    const threadId = typeof input?.threadId === 'string' ? input.threadId.trim() : '';
+    const content = typeof input?.content === 'string' ? input.content.trim() : '';
+    const clientId = typeof input?.clientId === 'string' ? input.clientId.trim().toLowerCase() : '';
+    if (!threadId) throw new Error('请先选择要推进的对话');
+    if (!content) throw new Error('发送内容不能为空');
+    if (!UUID_RE.test(clientId)) throw new Error('请求缺少幂等标识 clientId');
+    const res = await this.upstream.request('POST', '/api/messages', {
+      threadId,
+      content,
+      idempotencyKey: clientId,
+    });
+    if (res.status !== 200 && res.status !== 202) {
+      const msg = res.body && typeof res.body === 'object' ? (res.body.error ?? res.body.message) : null;
+      throw new Error(msg ? String(msg) : `发送未成功 (${res.status})`);
+    }
+    return {
+      ok: true,
+      clientId,
+      messageId: res.body?.userMessageId ?? res.body?.messageId ?? null,
+    };
+  }
+
+  async stopExecution(input = {}) {
+    const threadId = typeof input?.threadId === 'string' ? input.threadId.trim() : '';
+    const executionId = typeof input?.executionId === 'string' ? input.executionId.trim() : '';
+    const invocationId = typeof input?.invocationId === 'string' ? input.invocationId.trim() : '';
+    const catId = typeof input?.catId === 'string' ? input.catId.trim() : '';
+    if (!threadId || !executionId || !invocationId || !catId) {
+      throw new Error('缺少中断运行所需的执行坐标');
+    }
+    await this.upstream.json(
+      'POST',
+      `/api/threads/${encodeURIComponent(threadId)}/executions/live/${encodeURIComponent(executionId)}/cancel`,
+      { catId, expectedInvocationId: invocationId },
+    );
+    return { ok: true, executionId };
+  }
+
+  async readAvatar(catId) {
+    const cats = await this.#loadCats();
+    const avatarPath = cats.avatars.get(catId);
+    if (!avatarPath || (!avatarPath.startsWith('/api/') && !avatarPath.startsWith('/uploads/'))) {
+      return null;
+    }
+    const session = await this.upstream.session().catch(() => null);
+    const res = await this.upstream
+      .raw('GET', avatarPath, {
+        headers: { accept: 'image/*', ...(session ? { cookie: session.cookie } : {}) },
+      })
+      .catch(() => null);
+    const type = String(res?.headers?.['content-type'] ?? '');
+    if (!res || res.status !== 200 || !type.startsWith('image/') || res.body.length > 2 * 1024 * 1024) {
+      return null;
+    }
+    return { contentType: type, bytes: res.body };
+  }
+
+  async dispatchRpc(op, payload = {}) {
+    switch (op) {
+      case 'dashboard':
+        return this.dashboard(payload);
+      case 'thread':
+        return this.threadDetail(payload);
+      case 'routing-preview':
+        return this.routingPreview(payload);
+      case 'send':
+        return this.sendMessage(payload);
+      case 'decide-approval':
+        return decideHubApproval(this.upstream, payload);
+      case 'respond-runtime':
+        return respondRuntimeInteraction(this.upstream, payload);
+      case 'resolve-mention':
+        return resolveUserMention(this.upstream, payload);
+      case 'stop-execution':
+        return this.stopExecution(payload);
+      case 'open-window':
+        return this.openWindow();
+      default:
+        throw new Error(`未知的远程操作: ${String(op)}`);
+    }
+  }
+}
