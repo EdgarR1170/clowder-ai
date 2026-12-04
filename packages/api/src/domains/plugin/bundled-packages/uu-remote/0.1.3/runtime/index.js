@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { buildPdlPanelHtml } from './html.js';
 import { LoopbackRemoteServer } from './server.js';
 import { DEFAULT_REMOTE_PORT, RemoteWorkspaceService, readValidatedConfig } from './service.js';
+import { WindowsTouchKeyboardController } from './touch-keyboard.js';
 import { UpstreamClient } from './upstream.js';
 import { openPortraitCompanionWindow } from './window-launcher.js';
 
@@ -94,6 +95,8 @@ export function createUuRemotePlugin(options = {}) {
             baseUrl: options.upstreamBase,
             externalEndpoint: host.external?.endpoint,
           });
+          const touchKeyboard =
+            options.touchKeyboard ?? new WindowsTouchKeyboardController({ platform: options.platform });
 
           let service = null;
           const server = new LoopbackRemoteServer({
@@ -107,6 +110,7 @@ export function createUuRemotePlugin(options = {}) {
           service = new RemoteWorkspaceService({
             host,
             upstream,
+            touchKeyboard,
             listenPortOverride: options.listenPort,
             serverStatus: () => server.status(),
             openWindow: () =>
@@ -129,6 +133,7 @@ export function createUuRemotePlugin(options = {}) {
           try {
             await bootListener();
           } catch (error) {
+            touchKeyboard.close?.();
             upstream.close();
             if (activeServer === server) activeServer = null;
             throw error;
@@ -195,6 +200,7 @@ export function createUuRemotePlugin(options = {}) {
               try {
                 await server.stop();
               } finally {
+                touchKeyboard.close?.();
                 upstream.close();
                 if (activeServer === server) activeServer = null;
               }

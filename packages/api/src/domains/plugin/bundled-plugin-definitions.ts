@@ -21,6 +21,7 @@ export const BUNDLED_PLUGIN_DEFINITIONS = [
       'console/i18n/zh.yaml',
       'console/i18n/en.yaml',
       'runtime/index.js',
+      'runtime/touch-keyboard.js',
       'runtime/upstream.js',
       'runtime/decisions.js',
       'runtime/window-launcher.js',

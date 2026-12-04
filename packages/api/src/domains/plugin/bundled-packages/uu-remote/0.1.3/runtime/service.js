@@ -125,6 +125,7 @@ export class RemoteWorkspaceService {
     this.upstream = options.upstream;
     this.serverStatus = options.serverStatus;
     this.openWindow = options.openWindow;
+    this.touchKeyboard = options.touchKeyboard ?? null;
     this.listenPortOverride = options.listenPortOverride;
   }
 
@@ -430,6 +431,13 @@ export class RemoteWorkspaceService {
         return this.stopExecution(payload);
       case 'open-window':
         return this.openWindow();
+      case 'touch-keyboard': {
+        if (!this.touchKeyboard) {
+          return { ok: false, supported: false, visible: false, message: '触摸键盘控制器未启用' };
+        }
+        const action = typeof payload?.action === 'string' ? payload.action : 'status';
+        return this.touchKeyboard.execute(action);
+      }
       default:
         throw new Error(`未知的远程操作: ${String(op)}`);
     }

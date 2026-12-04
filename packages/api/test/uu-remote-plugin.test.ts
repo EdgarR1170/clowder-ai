@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.1/runtime/index.js';
+import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.3/runtime/index.js';
 import { FilesystemVerifiedPluginPackageLocator } from '../src/domains/plugin/external-runtime/filesystem-package-locator.js';
 import { HostInventoryControlPlane } from '../src/domains/plugin/host-inventory/control-plane.js';
 import { MemoryPluginInventoryStore } from '../src/domains/plugin/host-inventory/stores.js';
@@ -278,12 +278,13 @@ test('official.uu-remote installs from bundled archive and exposes valid PDL con
   });
 
   const consoleData = await assets.readConsole('official.uu-remote');
-  assert.equal(entry.version, '0.1.1');
+  assert.equal(entry.version, '0.1.3');
   assert.equal(consoleData.pdl?.ns, 'uuRemote');
   assert.ok(consoleData.pdl?.views?.['uuRemote.panel']);
   assert.equal(consoleData.components?.css.length, 1);
   assert.equal(consoleData.components?.js.length, 1);
   assert.match(consoleData.components?.js[0] ?? '', /plugin:official\.uu-remote\/hud/);
+  assert.match(consoleData.components?.js[0] ?? '', /touch-keyboard/);
   assert.match(consoleData.components?.css[0] ?? '', /data-uu-rot/);
   assert.ok(consoleData.i18n?.zh);
   assert.ok(consoleData.i18n?.en);
@@ -296,6 +297,9 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
   const upstreamMock = createMockUpstreamApi();
   const upstreamBase = await upstreamMock.listen();
   const spawnedWindows: Array<{ url: string; width: number; height: number }> = [];
+  const kbdActions: string[] = [];
+  let kbdClosed = false;
+  let kbdVisible = false;
 
   const configValues = new Map<string, unknown>([
     ['holdToApproveMs', 600],
@@ -307,6 +311,25 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
     upstreamBase,
     spawnWindow: async (spec: { url: string; width: number; height: number }) => {
       spawnedWindows.push(spec);
+    },
+    touchKeyboard: {
+      async execute(action: string) {
+        kbdActions.push(action);
+        if (action === 'show') kbdVisible = true;
+        else if (action === 'hide') kbdVisible = false;
+        else if (action === 'toggle') kbdVisible = !kbdVisible;
+        return {
+          ok: true,
+          supported: true,
+          visible: kbdVisible,
+          rect: kbdVisible
+            ? { left: 0, top: 1400, right: 1080, bottom: 2340, width: 1080, height: 940 }
+            : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+        };
+      },
+      close() {
+        kbdClosed = true;
+      },
     },
   }).create();
 
@@ -421,9 +444,15 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
       catId: 'codex',
     });
 
-    // 7. Portrait companion window launcher (430x932)
+    // 7. Portrait companion window launcher (430x932) + Windows 11 touch keyboard RPC
     await callRpc('open-window');
     assert.deepEqual(spawnedWindows, [{ url: `${remoteOrigin}/remote`, width: 430, height: 932 }]);
+
+    const kbdShown = await callRpc('touch-keyboard', { action: 'show' });
+    assert.equal(kbdShown.visible, true);
+    const kbdHidden = await callRpc('touch-keyboard', { action: 'hide' });
+    assert.equal(kbdHidden.visible, false);
+    assert.deepEqual(kbdActions, ['show', 'hide']);
 
     // 8. Embedded PDL Console frame webhook (activity + panel + panel/rpc)
     const ownerCtx = {
@@ -431,6 +460,12 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
       pluginInstanceId: 'inst-uu-1',
       assertCurrent: async () => {},
     };
+    const kbdRpcRes = await activation.actions['uu-remote.panel'](
+      { request: { method: 'POST', path: 'panel/rpc', body: { op: 'touch-keyboard', payload: { action: 'show' } } } },
+      null,
+      ownerCtx,
+    );
+    assert.equal(kbdRpcRes.status, 200);
     const actRes = await activation.actions['uu-remote.panel'](
       { request: { method: 'GET', path: 'activity' } },
       null,
@@ -447,6 +482,7 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
     assert.match(String(panelRes.body), /data-mode="pdl-frame"/);
   } finally {
     await activation.stop({ reason: 'test-cleanup' });
+    assert.equal(kbdClosed, true, 'touchKeyboard worker must be closed on plugin stop');
     await upstreamMock.close();
   }
 });

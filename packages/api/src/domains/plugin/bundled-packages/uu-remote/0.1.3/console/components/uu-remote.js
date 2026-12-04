@@ -14,7 +14,7 @@
     return;
   }
 
-  const SESSION_ROT_KEY = 'clowder.uuRemote.rot';
+  const SESSION_ROT_KEY = 'clowder.uuRemote.rot.v2';
   const PREFS_KEY = 'clowder.uuRemote.prefs';
   const WIDTH_PRESETS = [412, 375, 460];
   const QUICK_PHRASES = ['继续推进', '按推荐方案执行', '跑测试并汇报', '汇总当前进度', '先暂停等我回电脑'];
@@ -64,6 +64,10 @@
     } catch {
       /* ignore */
     }
+    // A native portrait display already gives us the phone aspect.  Keep the
+    // native mobile layout, but scale it up instead of rotating it: the Android
+    // IME then stays portrait while the UI still fills the phone screen.
+    if (window.innerHeight > window.innerWidth * 1.2 && window.innerWidth >= 320) return 'upright';
     return 'off';
   }
 
@@ -80,6 +84,10 @@
     panelOpen: false,
     scale: 1,
     draftReadyToSend: false,
+    winKbdVisible: false,
+    winKbdPinned: false,
+    winKbdWarmed: false,
+    manualOffOnPortrait: false,
   };
   if (state.rot !== 'off') state.lastRot = state.rot;
 
@@ -88,6 +96,53 @@
   let scrimEl = null;
   let rafInertia = 0;
   let swallowClickUntil = 0;
+
+  async function callTouchKeyboard(action) {
+    if (!isPluginEnabled()) return null;
+    try {
+      let payload = null;
+      if (typeof window.__UU_REMOTE_TOUCH_KBD_HOOK__ === 'function') {
+        payload = await window.__UU_REMOTE_TOUCH_KBD_HOOK__(action);
+      } else if (typeof api === 'object' && api && typeof api.post === 'function') {
+        const res = await api.post(
+          '/api/plugins/' + encodeURIComponent(PLUGIN_ID) + '/panel/rpc',
+          {},
+          { op: 'touch-keyboard', payload: { action: action } },
+        );
+        payload = res && res.result ? res.result : res;
+      } else {
+        const resp = await fetch('/api/plugins/' + encodeURIComponent(PLUGIN_ID) + '/panel/rpc', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'touch-keyboard', payload: { action: action } }),
+        });
+        const json = await resp.json().catch(function () {
+          return null;
+        });
+        payload = json && json.result ? json.result : json;
+      }
+      if (payload && typeof payload.visible === 'boolean') {
+        state.winKbdVisible = payload.visible;
+        renderBar();
+      }
+      return payload;
+    } catch {
+      return null;
+    }
+  }
+
+  function isEditableTextInput(el) {
+    if (!el || !el.matches) return false;
+    if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
+    if (el.tagName === 'INPUT') {
+      const type = String(el.type || 'text').toLowerCase();
+      if (['button', 'checkbox', 'radio', 'range', 'file', 'submit', 'reset', 'color', 'hidden'].includes(type)) {
+        return false;
+      }
+      return !el.disabled && !el.readOnly;
+    }
+    return Boolean(el.isContentEditable);
+  }
 
   function isPluginEnabled() {
     if (typeof plugOn === 'function') {
@@ -108,15 +163,24 @@
 
   function setRot(nextRot) {
     const valid = ['off', 'cw', 'ccw', 'upright'].includes(nextRot) ? nextRot : 'off';
+    const wasOn = state.rot !== 'off';
     state.rot = valid;
     if (valid !== 'off') {
       state.lastRot = valid;
+      state.manualOffOnPortrait = false;
       savePrefs();
     } else {
+      if (window.innerHeight > window.innerWidth * 1.2) {
+        state.manualOffOnPortrait = true;
+      }
       state.navOpen = false;
       state.panelOpen = false;
       state.manualKbdLift = false;
+      state.winKbdPinned = false;
       setAppNavOpen(false);
+      if (wasOn && state.winKbdVisible) {
+        void callTouchKeyboard('hide');
+      }
     }
     try {
       sessionStorage.setItem(SESSION_ROT_KEY, valid);
@@ -165,12 +229,24 @@
     }
   }
 
+  function dismissWinKbdAfterSend() {
+    if (state.rot !== 'upright' || state.winKbdPinned) return;
+    setTimeout(function () {
+      const ta = document.querySelector('#chat-input, .composer textarea, [data-key="composer"] textarea');
+      if (ta && document.activeElement === ta) ta.blur();
+      state.composerFocused = false;
+      syncAll();
+      void callTouchKeyboard('hide');
+    }, 80);
+  }
+
   function sendNativeComposer() {
     state.draftReadyToSend = false;
     if (typeof A === 'object' && A && typeof A.send === 'function') {
       try {
         A.send({ for: 'chat-input' });
         renderBar();
+        dismissWinKbdAfterSend();
         return;
       } catch {
         /* fall through */
@@ -181,6 +257,7 @@
     );
     if (btn && !btn.disabled) btn.click();
     renderBar();
+    dismissWinKbdAfterSend();
   }
 
   function ensureDom() {
@@ -227,6 +304,23 @@
         } else if (cmd === 'panel') {
           state.panelOpen = !state.panelOpen;
           syncAll();
+        } else if (cmd === 'win-kbd') {
+          if (state.winKbdVisible) {
+            state.winKbdPinned = false;
+            void callTouchKeyboard('hide');
+          } else {
+            state.winKbdPinned = true;
+            const active = document.activeElement;
+            if (!isEditableTextInput(active)) {
+              const ta = document.querySelector('#chat-input, .composer textarea, [data-key="composer"] textarea');
+              if (ta) {
+                ta.focus();
+                state.composerFocused = true;
+              }
+            }
+            syncAll();
+            void callTouchKeyboard('show');
+          }
         } else if (cmd === 'kbd') {
           if (state.manualKbdLift || (state.autoKbdLift && state.composerFocused)) {
             state.manualKbdLift = false;
@@ -273,18 +367,20 @@
       '<button type="button" class="uu-remote-chip" data-uu-cmd="nav" data-on="' +
       (state.navOpen ? '1' : '0') +
       '">☰会话</button>';
-    html +=
-      '<button type="button" class="uu-remote-chip" data-uu-cmd="cw" data-on="' +
-      (state.rot === 'cw' ? '1' : '0') +
-      '">↻90°</button>';
-    html +=
-      '<button type="button" class="uu-remote-chip" data-uu-cmd="ccw" data-on="' +
-      (state.rot === 'ccw' ? '1' : '0') +
-      '">↺90°</button>';
-    html +=
-      '<button type="button" class="uu-remote-chip" data-uu-cmd="upright" data-on="' +
-      (state.rot === 'upright' ? '1' : '0') +
-      '">0°</button>';
+    if (state.rot !== 'upright') {
+      html +=
+        '<button type="button" class="uu-remote-chip" data-uu-cmd="cw" data-on="' +
+        (state.rot === 'cw' ? '1' : '0') +
+        '">↻90°</button>';
+      html +=
+        '<button type="button" class="uu-remote-chip" data-uu-cmd="ccw" data-on="' +
+        (state.rot === 'ccw' ? '1' : '0') +
+        '">↺90°</button>';
+      html +=
+        '<button type="button" class="uu-remote-chip" data-uu-cmd="upright" data-on="' +
+        (state.rot === 'upright' ? '1' : '0') +
+        '">0°</button>';
+    }
     html +=
       '<button type="button" class="uu-remote-chip" data-uu-cmd="width">' + widthLabel(state.widthPreset) + '</button>';
     if (showPanelBtn) {
@@ -295,6 +391,10 @@
         (state.panelOpen ? '回对话' : '工作台') +
         '</button>';
     }
+    html +=
+      '<button type="button" class="uu-remote-chip" data-uu-cmd="win-kbd" data-on="' +
+      (state.winKbdVisible ? '1' : '0') +
+      '" title="弹出/收起 Windows 11 触摸键盘（使用电脑原生输入法）">⌨️键盘</button>';
     html +=
       '<button type="button" class="uu-remote-chip" data-uu-cmd="kbd" data-on="' +
       (kbdOn ? '1' : '0') +
@@ -393,8 +493,16 @@
       logicalH = W / scale;
       transform = 'translateY(' + H + 'px) rotate(-90deg) scale(' + scale.toFixed(5) + ')';
     } else {
-      const targetH = Math.min(920, Math.max(680, Math.round(targetW * 2.05)));
-      scale = Math.min(1, H / targetH, W / targetW);
+      const nativePortrait = H > W * 1.2;
+      // Match the physical display aspect instead of a fixed 412x845 handset
+      // box.  The stage is still a 412-CSS-px mobile layout; scaling it up is
+      // geometry, not a rotation, so Android's portrait keyboard remains valid.
+      const targetH = nativePortrait
+        ? Math.max(480, Math.round(targetW * (H / W)))
+        : Math.min(920, Math.max(680, Math.round(targetW * 2.05)));
+      scale = nativePortrait
+        ? Math.min(W / targetW, H / targetH)
+        : Math.min(1, H / targetH, W / targetW);
       logicalH = H / scale;
       transform = 'translateX(-50%) scale(' + scale.toFixed(5) + ')';
     }
@@ -407,6 +515,11 @@
     root.style.setProperty('--uu-scale', scale.toFixed(5));
     root.style.setProperty('--uu-chrome-h', chromeH + 'px');
     root.style.setProperty('--uu-transform', transform);
+
+    if (!state.winKbdWarmed) {
+      state.winKbdWarmed = true;
+      void callTouchKeyboard('status');
+    }
 
     const kbdOn = state.manualKbdLift || (state.autoKbdLift && state.composerFocused);
     if (kbdOn) root.setAttribute('data-uu-kbd-lift', '1');
@@ -624,6 +737,13 @@
         e.stopPropagation();
         return;
       }
+      // Auto-dismiss Win11 touch keyboard after clicking native Send button
+      if (state.rot === 'upright' && !state.winKbdPinned) {
+        const sendBtn = e.target && e.target.closest ? e.target.closest('[data-act="send"]') : null;
+        if (sendBtn && sendBtn.closest('.composer, .composer-wrap, [data-key="composer"]')) {
+          dismissWinKbdAfterSend();
+        }
+      }
       // Auto-close mobile nav drawer after selecting a conversation or route item
       if (state.rot !== 'off' && state.navOpen) {
         const t = e.target && e.target.closest ? e.target : null;
@@ -656,14 +776,19 @@
     { capture: true, passive: false },
   );
 
-  /* Auto-lift composer above UU Remote's phone keyboard when textarea is focused */
+  /* Auto-lift composer & auto-pop Windows 11 Touch Keyboard when an input is focused in upright portrait mode */
   document.addEventListener(
     'focusin',
     function (e) {
       const t = e.target;
-      if (t && t.matches && t.matches('#chat-input, .composer textarea, [data-key="composer"] textarea')) {
+      if (!t || !t.matches) return;
+      const isComposerBox = t.matches('#chat-input, .composer textarea, [data-key="composer"] textarea');
+      if (isComposerBox) {
         state.composerFocused = true;
         if (state.rot !== 'off') syncAll();
+      }
+      if (state.rot === 'upright' && isPluginEnabled() && (isComposerBox || isEditableTextInput(t))) {
+        void callTouchKeyboard('show');
       }
     },
     true,
@@ -673,28 +798,45 @@
     'focusout',
     function (e) {
       const t = e.target;
-      if (t && t.matches && t.matches('#chat-input, .composer textarea, [data-key="composer"] textarea')) {
-        setTimeout(function () {
-          const active = document.activeElement;
-          const stillInComposer =
-            active &&
-            active.closest &&
-            active.closest('.composer-wrap, [data-key="composer"], .pop-host[data-pop="chat.pop"], .uu-remote-bar');
-          if (!stillInComposer) {
-            state.composerFocused = false;
-            if (state.rot !== 'off') syncAll();
-          }
-        }, 160);
-      }
+      if (!t || !t.matches) return;
+      const wasComposerBox = t.matches('#chat-input, .composer textarea, [data-key="composer"] textarea');
+      if (!wasComposerBox && !isEditableTextInput(t)) return;
+      setTimeout(function () {
+        const active = document.activeElement;
+        const stillInComposer =
+          active &&
+          active.closest &&
+          active.closest('.composer-wrap, [data-key="composer"], .pop-host[data-pop="chat.pop"], .uu-remote-bar');
+        if (wasComposerBox && !stillInComposer) {
+          state.composerFocused = false;
+          if (state.rot !== 'off') syncAll();
+        }
+        if (state.rot === 'upright' && !state.winKbdPinned && !stillInComposer && !isEditableTextInput(active)) {
+          void callTouchKeyboard('hide');
+        }
+      }, 180);
     },
     true,
   );
 
-  /* Escape / Alt+Shift+U quick toggle & postMessage bridge from /remote panel */
+  /* Escape / Alt+Shift+U quick toggle & Enter-to-send auto-hide */
   window.addEventListener('keydown', function (e) {
     if (e.altKey && e.shiftKey && (e.key === 'U' || e.key === 'u')) {
       e.preventDefault();
       setRot(state.rot === 'off' ? state.lastRot || 'cw' : 'off');
+      return;
+    }
+    if (
+      state.rot === 'upright' &&
+      !state.winKbdPinned &&
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      e.target &&
+      e.target.matches &&
+      e.target.matches('#chat-input, .composer textarea, [data-key="composer"] textarea')
+    ) {
+      dismissWinKbdAfterSend();
     }
   });
 
@@ -709,6 +851,14 @@
   });
 
   window.addEventListener('resize', function () {
+    const isPortraitDisplay = window.innerHeight > window.innerWidth * 1.2 && window.innerWidth >= 320;
+    if (!isPortraitDisplay) {
+      state.manualOffOnPortrait = false;
+    }
+    if (state.rot === 'off' && isPortraitDisplay && !state.manualOffOnPortrait) {
+      setRot('upright');
+      return;
+    }
     if (state.rot !== 'off') syncAll();
   });
 

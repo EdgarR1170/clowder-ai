@@ -583,6 +583,9 @@
         box.focus();
         box.setSelectionRange(box.value.length, box.value.length);
       }
+      if (state.rot === 'off') {
+        void rpc('touch-keyboard', { action: 'show' }).catch(() => {});
+      }
     });
   }
 
@@ -605,7 +608,11 @@
   function renderTopSheet() {
     if (!state.sheet || !state.data) return null;
     const closeSheet = () => {
+      const wasComposer = state.sheet === 'composer';
       state.sheet = null;
+      if (wasComposer && state.rot === 'off') {
+        void rpc('touch-keyboard', { action: 'hide' }).catch(() => {});
+      }
       render();
     };
 
@@ -720,7 +727,19 @@
       h('section', { className: 'top-sheet' }, [
         h('div', { className: 'topbar-row' }, [
           h('strong', { text: `回复：${threadTitle}` }),
-          h('button', { type: 'button', className: 'btn-compact', text: '收起', onClick: closeSheet }),
+          h('div', { className: 'topbar-actions' }, [
+            h('button', {
+              type: 'button',
+              className: 'btn-compact',
+              text: '⌨️ Win键盘',
+              onClick: () => {
+                const box = document.getElementById('top-composer-input');
+                if (box) box.focus();
+                void rpc('touch-keyboard', { action: 'toggle' }).catch(() => {});
+              },
+            }),
+            h('button', { type: 'button', className: 'btn-compact', text: '收起', onClick: closeSheet }),
+          ]),
         ]),
         h('div', { id: 'live-routing-pill', className: 'routing-pill', text: routingSummaryText() }),
         h(
@@ -772,6 +791,9 @@
               });
               state.draft = '';
               state.sheet = null;
+              if (state.rot === 'off') {
+                void rpc('touch-keyboard', { action: 'hide' }).catch(() => {});
+              }
             }, '指令已发送'),
         }),
       ]),
