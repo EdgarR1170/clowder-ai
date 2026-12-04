@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.3/runtime/index.js';
+import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.4/runtime/index.js';
 import { FilesystemVerifiedPluginPackageLocator } from '../src/domains/plugin/external-runtime/filesystem-package-locator.js';
 import { HostInventoryControlPlane } from '../src/domains/plugin/host-inventory/control-plane.js';
 import { MemoryPluginInventoryStore } from '../src/domains/plugin/host-inventory/stores.js';
@@ -278,14 +278,14 @@ test('official.uu-remote installs from bundled archive and exposes valid PDL con
   });
 
   const consoleData = await assets.readConsole('official.uu-remote');
-  assert.equal(entry.version, '0.1.3');
+  assert.equal(entry.version, '0.1.4');
   assert.equal(consoleData.pdl?.ns, 'uuRemote');
   assert.ok(consoleData.pdl?.views?.['uuRemote.panel']);
   assert.equal(consoleData.components?.css.length, 1);
-  assert.equal(consoleData.components?.js.length, 1);
-  assert.match(consoleData.components?.js[0] ?? '', /plugin:official\.uu-remote\/hud/);
-  assert.match(consoleData.components?.js[0] ?? '', /touch-keyboard/);
-  assert.match(consoleData.components?.css[0] ?? '', /data-uu-rot/);
+  assert.equal(consoleData.components?.js.length, 2);
+  assert.match(consoleData.components?.js[0] ?? '', /__CLOWDER_UU_IME__/);
+  assert.match(consoleData.components?.js[1] ?? '', /plugin:official\.uu-remote\/hud/);
+  assert.match(consoleData.components?.css[0] ?? '', /uu-ime-dock/);
   assert.ok(consoleData.i18n?.zh);
   assert.ok(consoleData.i18n?.en);
 

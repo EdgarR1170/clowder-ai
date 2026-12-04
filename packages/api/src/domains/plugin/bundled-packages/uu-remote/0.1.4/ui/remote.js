@@ -583,7 +583,7 @@
         box.focus();
         box.setSelectionRange(box.value.length, box.value.length);
       }
-      if (state.rot === 'off') {
+      if (state.rot === 'off' && window.innerHeight > window.innerWidth * 1.2) {
         void rpc('touch-keyboard', { action: 'show' }).catch(() => {});
       }
     });
@@ -610,7 +610,7 @@
     const closeSheet = () => {
       const wasComposer = state.sheet === 'composer';
       state.sheet = null;
-      if (wasComposer && state.rot === 'off') {
+      if (wasComposer && state.rot === 'off' && window.innerHeight > window.innerWidth * 1.2) {
         void rpc('touch-keyboard', { action: 'hide' }).catch(() => {});
       }
       render();
@@ -791,7 +791,7 @@
               });
               state.draft = '';
               state.sheet = null;
-              if (state.rot === 'off') {
+              if (state.rot === 'off' && window.innerHeight > window.innerWidth * 1.2) {
                 void rpc('touch-keyboard', { action: 'hide' }).catch(() => {});
               }
             }, '指令已发送'),

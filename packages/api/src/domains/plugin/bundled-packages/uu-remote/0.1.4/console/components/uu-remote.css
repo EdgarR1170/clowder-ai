@@ -1,10 +1,11 @@
-/* official.uu-remote — Native Console Portrait, 90° Screen Rotation & Touch Adaptation */
+/* official.uu-remote — Native Console Portrait, 90° Rotation, Touch Scroll & Built-in Upright Pinyin Keyboard */
 
 :root {
   --uu-vw: 100vw;
   --uu-vh: 100vh;
   --uu-scale: 1;
   --uu-chrome-h: 38px;
+  --uu-ime-h: 0px;
   --uu-transform: none;
 }
 
@@ -32,10 +33,7 @@
   -webkit-backdrop-filter: blur(10px);
   cursor: pointer;
   user-select: none;
-  transition:
-    transform 140ms ease,
-    background-color 140ms ease,
-    border-color 140ms ease;
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
 
 .uu-remote-pill:hover {
@@ -254,9 +252,7 @@ html[data-uu-rot="upright"] body {
   transform-origin: 50% 0 !important;
   transform: translateX(-50%) scale(var(--uu-scale, 1)) !important;
   overflow: hidden !important;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.14),
-    0 24px 64px rgba(0, 0, 0, 0.65) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 24px 64px rgba(0, 0, 0, 0.65) !important;
 }
 
 /* Synchronize Top-Layer [popover] hosts (#scrim & .pop-host) to rotated stage */
@@ -292,11 +288,16 @@ html[data-uu-mobile="1"] {
   --rail-w: 44px !important;
 }
 
+html[data-uu-mobile="1"][data-uu-ime-open="1"] {
+  --uu-ime-h: 248px;
+}
+
 html[data-uu-mobile="1"] .app,
 html[data-uu-mobile="1"] .app.no-nav {
   margin-top: var(--uu-chrome-h, 38px) !important;
-  height: calc(var(--uu-vh) - var(--uu-chrome-h, 38px)) !important;
+  height: calc(var(--uu-vh) - var(--uu-chrome-h, 38px) - var(--uu-ime-h, 0px)) !important;
   grid-template-columns: minmax(0, 1fr) !important;
+  transition: height 120ms ease-out;
 }
 
 /* Slide-out Rail + Sidebar Drawer when [☰ 会话] is toggled */
@@ -304,7 +305,7 @@ html[data-uu-mobile="1"] .rail {
   position: fixed !important;
   top: var(--uu-chrome-h, 38px) !important;
   left: 0 !important;
-  bottom: 0 !important;
+  bottom: var(--uu-ime-h, 0px) !important;
   width: 44px !important;
   z-index: calc(var(--z-drawer, 40) + 1) !important;
   transform: translateX(-60px) !important;
@@ -316,7 +317,7 @@ html[data-uu-mobile="1"] :is(.nav, .v2-shell .v2-sidebar) {
   position: fixed !important;
   top: var(--uu-chrome-h, 38px) !important;
   left: 44px !important;
-  bottom: 0 !important;
+  bottom: var(--uu-ime-h, 0px) !important;
   width: min(276px, calc(var(--uu-vw) - 56px)) !important;
   z-index: var(--z-drawer, 40) !important;
   transform: translateX(calc(-100% - 64px)) !important;
@@ -359,7 +360,7 @@ html[data-uu-mobile="1"][data-uu-panel="1"] :is(.split.has-panel > .panel, .v2-s
   top: var(--uu-chrome-h, 38px) !important;
   left: 0 !important;
   right: 0 !important;
-  bottom: 0 !important;
+  bottom: var(--uu-ime-h, 0px) !important;
   width: var(--uu-vw) !important;
   z-index: calc(var(--z-drawer, 40) - 2) !important;
   display: flex !important;
@@ -368,20 +369,20 @@ html[data-uu-mobile="1"][data-uu-panel="1"] :is(.split.has-panel > .panel, .v2-s
 
 /* Mobile spacing & readable message stream */
 html[data-uu-mobile="1"] .stream-inner {
-  padding: 10px 12px 18px !important;
+  padding: 10px 12px 14px !important;
 }
 
 html[data-uu-mobile="1"] .composer-wrap {
-  padding: 0 10px 10px !important;
+  padding: 0 8px 6px !important;
 }
 
 html[data-uu-mobile="1"] [data-key="composer"] > .cafe-composer-surface {
-  margin: 6px 8px 8px !important;
+  margin: 4px 8px 6px !important;
 }
 
 /* Ensure multi-line draft textarea can scroll smoothly via finger drag */
 html[data-uu-mobile="1"] :is(#chat-input, .composer textarea, [data-key="composer"] textarea) {
-  max-height: 128px !important;
+  max-height: 112px !important;
   overflow-y: auto !important;
   overscroll-behavior: contain !important;
 }
@@ -394,19 +395,19 @@ html[data-uu-mobile="1"] .dialog {
 }
 
 html[data-uu-mobile="1"] .dialog-body {
-  max-height: calc(var(--uu-vh) - 180px) !important;
+  max-height: calc(var(--uu-vh) - var(--uu-ime-h, 0px) - 140px) !important;
 }
 
 html[data-uu-mobile="1"] .pop-host > :is(.menu, .v2-menu, .v2-popover, .v2-workspace-menu) {
   position: fixed !important;
   left: 10px !important;
   right: 10px !important;
-  bottom: 14px !important;
+  bottom: calc(var(--uu-ime-h, 0px) + 12px) !important;
   top: auto !important;
   width: auto !important;
   min-width: 0 !important;
   max-width: none !important;
-  max-height: calc(var(--uu-vh) * 0.62) !important;
+  max-height: calc((var(--uu-vh) - var(--uu-ime-h, 0px)) * 0.62) !important;
   margin: 0 !important;
   overflow-y: auto !important;
   border-radius: 14px !important;
@@ -416,11 +417,11 @@ html[data-uu-mobile="1"] .pop-host[data-pop="chat.pop"] > * {
   position: fixed !important;
   left: 10px !important;
   right: 10px !important;
-  bottom: 108px !important;
+  bottom: calc(var(--uu-ime-h, 0px) + 92px) !important;
   top: auto !important;
   width: auto !important;
   max-width: none !important;
-  max-height: calc(var(--uu-vh) * 0.44) !important;
+  max-height: calc((var(--uu-vh) - var(--uu-ime-h, 0px)) * 0.48) !important;
   overflow-y: auto !important;
 }
 
@@ -434,7 +435,7 @@ html[data-uu-mobile="1"] .toast {
   max-width: calc(var(--uu-vw) - 24px) !important;
 }
 
-/* ── Composer Top-Lift (Anti-Occlusion when UU Soft Keyboard Opens) ── */
+/* Optional manual Composer Top-Lift (for external keyboards) */
 html[data-uu-mobile="1"][data-uu-kbd-lift="1"] :is(.composer-wrap, [data-key="composer"]) {
   position: fixed !important;
   top: calc(var(--uu-chrome-h, 38px) + 6px) !important;
@@ -446,15 +447,197 @@ html[data-uu-mobile="1"][data-uu-kbd-lift="1"] :is(.composer-wrap, [data-key="co
   padding: 4px !important;
   border-radius: 16px !important;
   background: var(--bg-raised, var(--shell-paper, #222226)) !important;
-  box-shadow:
-    0 18px 44px rgba(0, 0, 0, 0.5),
-    0 0 0 1.5px #d97757 !important;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), 0 0 0 1.5px #d97757 !important;
 }
 
 html[data-uu-mobile="1"][data-uu-kbd-lift="1"] .pop-host[data-pop="chat.pop"] > * {
   top: calc(var(--uu-chrome-h, 38px) + 146px) !important;
   bottom: auto !important;
   max-height: calc(var(--uu-vh) * 0.36) !important;
+}
+
+/* ── Built-in In-DOM Upright Portrait Pinyin Keyboard (#uu-ime-dock) ── */
+.uu-ime-dock {
+  display: none;
+}
+
+html[data-uu-mobile="1"][data-uu-ime-open="1"] .uu-ime-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 248px;
+  z-index: 9995;
+  display: flex;
+  flex-direction: column;
+  background: #1b1b20;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.35);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: #f7f4ee;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.uu-ime-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 6px;
+  background: #232329;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.uu-ime-py-badge {
+  flex: 0 0 auto;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(217, 119, 87, 0.22);
+  border: 1px solid rgba(217, 119, 87, 0.5);
+  color: #ffcfb9;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.uu-ime-cands {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 2px;
+}
+
+.uu-ime-cands::-webkit-scrollbar {
+  display: none;
+}
+
+.uu-ime-cand {
+  flex: 0 0 auto;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f0e8;
+  font-size: 14.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.uu-ime-cand[data-primary="1"] {
+  background: #d97757;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.uu-ime-cand[data-quick="1"] {
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #ded9d0;
+  font-size: 12px;
+}
+
+.uu-ime-hide-btn {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.07);
+  color: #d8d3ca;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.uu-ime-rows {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px 4px 8px;
+  gap: 5px;
+}
+
+.uu-ime-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4.5px;
+  flex: 1 1 0;
+}
+
+.uu-ime-row[data-indent="1"] {
+  padding: 0 14px;
+}
+
+.uu-ime-key {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  border-radius: 7.5px;
+  background: #32323b;
+  color: #faf7f2;
+  box-shadow: 0 1.5px 0 rgba(0, 0, 0, 0.55);
+  font-size: 16.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 60ms ease, transform 60ms ease;
+}
+
+.uu-ime-key[data-fn="1"] {
+  background: #26262e;
+  color: #dcd7ce;
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1.35 1 0;
+}
+
+.uu-ime-key[data-wide="space"] {
+  flex: 3.6 1 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6e1d8;
+}
+
+.uu-ime-key[data-wide="send"] {
+  flex: 1.75 1 0;
+  background: #d97757;
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.uu-ime-key[data-on="1"] {
+  background: rgba(217, 119, 87, 0.32);
+  color: #ffd7c6;
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 87, 0.75);
+}
+
+.uu-ime-key:active,
+.uu-ime-key[data-pressed="1"] {
+  background: #d97757 !important;
+  color: #ffffff !important;
+  transform: translateY(-2px) scale(1.04);
 }
 
 /* Suppress text selection while finger-drag scrolling */

@@ -2,13 +2,13 @@ import { validateManifest } from '@clowder-ai/plugin-contract';
 
 const rawManifest = {
   pluginId: 'official.uu-remote',
-  version: '0.1.3',
+  version: '0.1.4',
   contractVersion: '0.4.0-candidate.0',
   name: 'UU 远程竖屏工作台',
   description: {
-    default: '复用 Clowder 原生猫猫会话的手机竖屏工作台：支持原生竖屏等比放大、聚焦自动弹出 Windows 11 竖屏触摸键盘与手指按住滑动。',
+    default: '复用 Clowder 原生猫猫会话的手机竖屏工作台：支持 90° 满屏旋转、内嵌随画面正立的竖屏中文拼音键盘与手指按住滑动。',
     translations: {
-      en: 'Native Clowder portrait workspace for NetEase UU Remote: auto-scales on portrait displays, auto-invokes the upright Windows 11 touch keyboard + IME, and supports finger press-drag scrolling.',
+      en: 'Native Clowder portrait workspace for NetEase UU Remote: 90° screen rotation, built-in upright DOM Chinese Pinyin keyboard, and finger press-drag scrolling.',
     },
   },
   icon: {
@@ -17,13 +17,13 @@ const rawManifest = {
   },
   steps: [
     {
-      text: '启用插件后，在竖屏显示器/虚拟竖屏中打开 Clowder 主界面，插件会自动进入手机单栏布局并等比放大铺满。',
+      text: '启用插件后，点左下角「UU 竖屏旋转 → ↻90°（或 ↺90°）」，再在手机网易 UU 远程点「旋转屏幕」，原生猫猫会话即正立铺满全屏。',
     },
     {
-      text: '手机「网易 UU 远程」保持竖屏无需旋转；点击输入框时会自动在屏幕下方拉起正立的 Windows 11 触摸键盘（直接走电脑原生输入法），输入框自动置顶防遮挡。',
+      text: '手指点输入框会自动在画面底部弹出随页面同步旋转的「内嵌竖屏中文拼音键盘」（支持全拼/简拼连打、中英数切换、@选猫与一键发送），彻底告别横屏键盘。',
     },
     {
-      text: '手指按住对话流或长草稿上下滑动即可滚动；若使用横屏物理显示器，也可点左下角胶囊切换 ↻90° / ↺90° 旋转模式。',
+      text: '手指直接按住聊天流或输入框上下滑动即可顺畅滚动；回到电脑点右上角「✕桌面」立即还原。',
     },
   ],
   test: {

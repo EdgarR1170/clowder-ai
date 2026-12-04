@@ -1,4 +1,4 @@
-/* official.uu-remote — Native Console Portrait Rotation & Finger Drag-Scroll Engine */
+/* official.uu-remote — Native Console Portrait Rotation, Drag-Scroll & Built-in Upright Pinyin Keyboard */
 (function () {
   'use strict';
 
@@ -19,17 +19,29 @@
   const WIDTH_PRESETS = [412, 375, 460];
   const QUICK_PHRASES = ['继续推进', '按推荐方案执行', '跑测试并汇报', '汇总当前进度', '先暂停等我回电脑'];
 
+  const EN_ROWS = [
+    ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+    ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+    ['z', 'x', 'c', 'v', 'b', 'n', 'm'],
+  ];
+
+  const NUM_ROWS = [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['-', '/', ':', ';', '(', ')', '"', "'", '@', '¥'],
+    ['?', '!', '，', '。', '_', '#', '*', '~'],
+  ];
+
   function loadPrefs() {
     try {
       const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
       return {
         lastRot: ['cw', 'ccw', 'upright'].includes(raw.lastRot) ? raw.lastRot : 'cw',
         widthPreset: WIDTH_PRESETS.includes(Number(raw.widthPreset)) ? Number(raw.widthPreset) : 412,
-        autoKbdLift: raw.autoKbdLift !== false,
         phrasesOpen: Boolean(raw.phrasesOpen),
+        imeLang: raw.imeLang === 'en' ? 'en' : 'zh',
       };
     } catch {
-      return { lastRot: 'cw', widthPreset: 412, autoKbdLift: true, phrasesOpen: false };
+      return { lastRot: 'cw', widthPreset: 412, phrasesOpen: false, imeLang: 'zh' };
     }
   }
 
@@ -40,12 +52,12 @@
         JSON.stringify({
           lastRot: state.lastRot,
           widthPreset: state.widthPreset,
-          autoKbdLift: state.autoKbdLift,
           phrasesOpen: state.phrasesOpen,
+          imeLang: state.imeLang === 'num' ? 'zh' : state.imeLang,
         }),
       );
     } catch {
-      /* ignore storage quota */
+      /* ignore quota */
     }
   }
 
@@ -64,9 +76,6 @@
     } catch {
       /* ignore */
     }
-    // A native portrait display already gives us the phone aspect.  Keep the
-    // native mobile layout, but scale it up instead of rotating it: the Android
-    // IME then stays portrait while the UI still fills the phone screen.
     if (window.innerHeight > window.innerWidth * 1.2 && window.innerWidth >= 320) return 'upright';
     return 'off';
   }
@@ -76,73 +85,32 @@
     rot: initialRot(),
     lastRot: prefs.lastRot,
     widthPreset: prefs.widthPreset,
-    autoKbdLift: prefs.autoKbdLift,
     manualKbdLift: false,
-    composerFocused: false,
     phrasesOpen: prefs.phrasesOpen,
     navOpen: false,
     panelOpen: false,
     scale: 1,
     draftReadyToSend: false,
-    winKbdVisible: false,
-    winKbdPinned: false,
-    winKbdWarmed: false,
     manualOffOnPortrait: false,
+    imeOpen: false,
+    imeLang: prefs.imeLang, // 'zh' | 'en' | 'num'
+    imePrevLang: prefs.imeLang,
+    imeShift: false,
+    imeBuffer: '',
+    imeDisplayPy: '',
+    imeCandidates: [],
   };
   if (state.rot !== 'off') state.lastRot = state.rot;
 
   let pillEl = null;
   let barEl = null;
   let scrimEl = null;
+  let imeEl = null;
+  let activeInputEl = null;
   let rafInertia = 0;
   let swallowClickUntil = 0;
-
-  async function callTouchKeyboard(action) {
-    if (!isPluginEnabled()) return null;
-    try {
-      let payload = null;
-      if (typeof window.__UU_REMOTE_TOUCH_KBD_HOOK__ === 'function') {
-        payload = await window.__UU_REMOTE_TOUCH_KBD_HOOK__(action);
-      } else if (typeof api === 'object' && api && typeof api.post === 'function') {
-        const res = await api.post(
-          '/api/plugins/' + encodeURIComponent(PLUGIN_ID) + '/panel/rpc',
-          {},
-          { op: 'touch-keyboard', payload: { action: action } },
-        );
-        payload = res && res.result ? res.result : res;
-      } else {
-        const resp = await fetch('/api/plugins/' + encodeURIComponent(PLUGIN_ID) + '/panel/rpc', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ op: 'touch-keyboard', payload: { action: action } }),
-        });
-        const json = await resp.json().catch(function () {
-          return null;
-        });
-        payload = json && json.result ? json.result : json;
-      }
-      if (payload && typeof payload.visible === 'boolean') {
-        state.winKbdVisible = payload.visible;
-        renderBar();
-      }
-      return payload;
-    } catch {
-      return null;
-    }
-  }
-
-  function isEditableTextInput(el) {
-    if (!el || !el.matches) return false;
-    if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
-    if (el.tagName === 'INPUT') {
-      const type = String(el.type || 'text').toLowerCase();
-      if (['button', 'checkbox', 'radio', 'range', 'file', 'submit', 'reset', 'color', 'hidden'].includes(type)) {
-        return false;
-      }
-      return !el.disabled && !el.readOnly;
-    }
-    return Boolean(el.isContentEditable);
-  }
+  let bsHoldTimer = 0;
+  let bsRepeatTimer = 0;
 
   function isPluginEnabled() {
     if (typeof plugOn === 'function') {
@@ -161,9 +129,173 @@
     return '412w';
   }
 
+  function isEditableTextInput(el) {
+    if (!el || !el.matches) return false;
+    if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
+    if (el.tagName === 'INPUT') {
+      const type = String(el.type || 'text').toLowerCase();
+      if (['button', 'checkbox', 'radio', 'range', 'file', 'submit', 'reset', 'color', 'hidden'].includes(type)) {
+        return false;
+      }
+      return !el.disabled && !el.readOnly;
+    }
+    return Boolean(el.isContentEditable);
+  }
+
+  function resolveTargetInput() {
+    if (activeInputEl && activeInputEl.isConnected && isEditableTextInput(activeInputEl)) {
+      return activeInputEl;
+    }
+    const fallback = document.querySelector('#chat-input, .composer textarea, [data-key="composer"] textarea');
+    if (fallback) activeInputEl = fallback;
+    return fallback;
+  }
+
+  function setNativeInputValue(el, nextValue, nextCaret) {
+    const isInput = el.tagName === 'INPUT';
+    const proto = isInput
+      ? window.HTMLInputElement && window.HTMLInputElement.prototype
+      : window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype;
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+    if (desc && desc.set) desc.set.call(el, nextValue);
+    else el.value = nextValue;
+    if (typeof el.setSelectionRange === 'function' && typeof nextCaret === 'number') {
+      try {
+        el.setSelectionRange(nextCaret, nextCaret);
+      } catch {
+        /* ignore non-selectable input types */
+      }
+    }
+  }
+
+  function insertAtCaret(text) {
+    if (!text) return;
+    const el = resolveTargetInput();
+    if (!el) return;
+    if (document.activeElement !== el) {
+      el.focus();
+    }
+    const cur = String(el.value || '');
+    const start = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+    const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+    const nextVal = cur.slice(0, start) + text + cur.slice(end);
+    const nextCaret = start + text.length;
+    setNativeInputValue(el, nextVal, nextCaret);
+    let ev;
+    try {
+      ev = new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' });
+    } catch {
+      ev = new Event('input', { bubbles: true });
+    }
+    el.dispatchEvent(ev);
+    if (el.tagName === 'TEXTAREA' && nextCaret >= nextVal.length - 2) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function deleteAtCaret() {
+    if (state.imeBuffer.length > 0) {
+      state.imeBuffer = state.imeBuffer.slice(0, -1);
+      refreshImeQuery();
+      renderIme();
+      return;
+    }
+    const el = resolveTargetInput();
+    if (!el) return;
+    if (document.activeElement !== el) el.focus();
+    const cur = String(el.value || '');
+    if (!cur.length) return;
+    const start = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+    const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+    let delStart = start;
+    if (start === end) {
+      if (start <= 0) return;
+      // Handle UTF-16 surrogate pairs cleanly
+      const prevCode = cur.charCodeAt(start - 1);
+      delStart = prevCode >= 0xdc00 && prevCode <= 0xdfff && start >= 2 ? start - 2 : start - 1;
+    }
+    const nextVal = cur.slice(0, delStart) + cur.slice(end);
+    setNativeInputValue(el, nextVal, delStart);
+    let ev;
+    try {
+      ev = new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' });
+    } catch {
+      ev = new Event('input', { bubbles: true });
+    }
+    el.dispatchEvent(ev);
+  }
+
+  function refreshImeQuery() {
+    const engine = window.__CLOWDER_UU_IME__;
+    if (!state.imeBuffer || !engine || typeof engine.query !== 'function') {
+      state.imeDisplayPy = state.imeBuffer;
+      state.imeCandidates = state.imeBuffer ? [{ text: state.imeBuffer, consume: state.imeBuffer.length }] : [];
+      return;
+    }
+    const res = engine.query(state.imeBuffer);
+    state.imeDisplayPy = res.displayPinyin || state.imeBuffer;
+    state.imeCandidates = res.candidates || [];
+  }
+
+  function pickCandidate(index) {
+    const cand = state.imeCandidates[index];
+    if (!cand) {
+      if (state.imeBuffer) {
+        insertAtCaret(state.imeBuffer);
+        state.imeBuffer = '';
+        refreshImeQuery();
+        renderIme();
+      }
+      return;
+    }
+    if (window.__CLOWDER_UU_IME__ && typeof window.__CLOWDER_UU_IME__.recordPick === 'function') {
+      window.__CLOWDER_UU_IME__.recordPick(cand.text);
+    }
+    insertAtCaret(cand.text);
+    const rawNoQuote = state.imeBuffer.replace(/'/g, '');
+    const remaining = rawNoQuote.slice(cand.consume || rawNoQuote.length);
+    state.imeBuffer = remaining;
+    refreshImeQuery();
+    renderIme();
+  }
+
+  function openImeKeyboard(focusComposerIfNeeded) {
+    if (focusComposerIfNeeded) {
+      const el = resolveTargetInput();
+      if (el && document.activeElement !== el) el.focus();
+    }
+    if (!state.imeOpen) {
+      state.imeOpen = true;
+      syncAll();
+    } else {
+      renderIme();
+    }
+  }
+
+  function closeImeKeyboard() {
+    clearBackspaceTimers();
+    state.imeBuffer = '';
+    state.imeDisplayPy = '';
+    state.imeCandidates = [];
+    if (state.imeOpen) {
+      state.imeOpen = false;
+      syncAll();
+    }
+  }
+
+  function clearBackspaceTimers() {
+    if (bsHoldTimer) {
+      clearTimeout(bsHoldTimer);
+      bsHoldTimer = 0;
+    }
+    if (bsRepeatTimer) {
+      clearInterval(bsRepeatTimer);
+      bsRepeatTimer = 0;
+    }
+  }
+
   function setRot(nextRot) {
     const valid = ['off', 'cw', 'ccw', 'upright'].includes(nextRot) ? nextRot : 'off';
-    const wasOn = state.rot !== 'off';
     state.rot = valid;
     if (valid !== 'off') {
       state.lastRot = valid;
@@ -176,11 +308,9 @@
       state.navOpen = false;
       state.panelOpen = false;
       state.manualKbdLift = false;
-      state.winKbdPinned = false;
+      state.imeOpen = false;
+      state.imeBuffer = '';
       setAppNavOpen(false);
-      if (wasOn && state.winKbdVisible) {
-        void callTouchKeyboard('hide');
-      }
     }
     try {
       sessionStorage.setItem(SESSION_ROT_KEY, valid);
@@ -214,39 +344,28 @@
         renderBar();
         return;
       } catch {
-        /* fall through to DOM setter */
+        /* fall through */
       }
     }
     const ta = document.querySelector('#chat-input, .composer textarea, [data-key="composer"] textarea');
     if (ta) {
-      const proto = window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype;
-      const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
-      if (desc && desc.set) desc.set.call(ta, clean);
-      else ta.value = clean;
+      setNativeInputValue(ta, clean, clean.length);
       ta.dispatchEvent(new Event('input', { bubbles: true }));
       state.draftReadyToSend = true;
       renderBar();
     }
   }
 
-  function dismissWinKbdAfterSend() {
-    if (state.rot !== 'upright' || state.winKbdPinned) return;
-    setTimeout(function () {
-      const ta = document.querySelector('#chat-input, .composer textarea, [data-key="composer"] textarea');
-      if (ta && document.activeElement === ta) ta.blur();
-      state.composerFocused = false;
-      syncAll();
-      void callTouchKeyboard('hide');
-    }, 80);
-  }
-
   function sendNativeComposer() {
+    if (state.imeBuffer) {
+      pickCandidate(0);
+    }
     state.draftReadyToSend = false;
     if (typeof A === 'object' && A && typeof A.send === 'function') {
       try {
         A.send({ for: 'chat-input' });
+        closeImeKeyboard();
         renderBar();
-        dismissWinKbdAfterSend();
         return;
       } catch {
         /* fall through */
@@ -256,8 +375,242 @@
       '[data-key="composer"] [data-act="send"], .composer [data-act="send"], button[aria-label*="发送"], button[aria-label*="Send"]',
     );
     if (btn && !btn.disabled) btn.click();
+    closeImeKeyboard();
     renderBar();
-    dismissWinKbdAfterSend();
+  }
+
+  function handleImeKeyAction(keyType, keyVal) {
+    if (keyType === 'char') {
+      if (state.imeLang === 'zh' && /^[a-z]$/.test(keyVal)) {
+        state.imeBuffer += keyVal;
+        refreshImeQuery();
+        renderIme();
+        return;
+      }
+      const outChar = state.imeLang === 'en' && state.imeShift ? keyVal.toUpperCase() : keyVal;
+      if (state.imeShift) state.imeShift = false;
+      insertAtCaret(outChar);
+      renderIme();
+      return;
+    }
+
+    if (keyType === 'sep') {
+      if (state.imeBuffer && !state.imeBuffer.endsWith("'")) {
+        state.imeBuffer += "'";
+        refreshImeQuery();
+      } else {
+        insertAtCaret('，');
+      }
+      renderIme();
+      return;
+    }
+
+    if (keyType === 'shift') {
+      state.imeShift = !state.imeShift;
+      renderIme();
+      return;
+    }
+
+    if (keyType === 'lang') {
+      if (state.imeBuffer) {
+        insertAtCaret(state.imeBuffer);
+        state.imeBuffer = '';
+        refreshImeQuery();
+      }
+      state.imeLang = state.imeLang === 'zh' ? 'en' : 'zh';
+      state.imePrevLang = state.imeLang;
+      state.imeShift = false;
+      savePrefs();
+      renderIme();
+      return;
+    }
+
+    if (keyType === 'num') {
+      if (state.imeBuffer) pickCandidate(0);
+      if (state.imeLang === 'num') {
+        state.imeLang = state.imePrevLang || 'zh';
+      } else {
+        state.imePrevLang = state.imeLang;
+        state.imeLang = 'num';
+      }
+      renderIme();
+      return;
+    }
+
+    if (keyType === 'space') {
+      if (state.imeBuffer) {
+        pickCandidate(0);
+      } else {
+        insertAtCaret(' ');
+      }
+      return;
+    }
+
+    if (keyType === 'at') {
+      if (state.imeBuffer) pickCandidate(0);
+      insertAtCaret('@');
+      return;
+    }
+
+    if (keyType === 'newline') {
+      if (state.imeBuffer) pickCandidate(0);
+      insertAtCaret('\n');
+      return;
+    }
+
+    if (keyType === 'clear') {
+      state.imeBuffer = '';
+      refreshImeQuery();
+      const el = resolveTargetInput();
+      if (el) {
+        setNativeInputValue(el, '', 0);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      renderIme();
+      return;
+    }
+
+    if (keyType === 'punct') {
+      if (state.imeBuffer) pickCandidate(0);
+      insertAtCaret(keyVal);
+      return;
+    }
+
+    if (keyType === 'send') {
+      if (state.imeBuffer) {
+        pickCandidate(0);
+      } else {
+        sendNativeComposer();
+      }
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function renderIme() {
+    if (!imeEl) return;
+    let html = '<div class="uu-ime-top">';
+    if (state.imeBuffer) {
+      html += '<span class="uu-ime-py-badge">' + escapeHtml(state.imeDisplayPy || state.imeBuffer) + '</span>';
+      html += '<div class="uu-ime-cands">';
+      for (let i = 0; i < state.imeCandidates.length; i++) {
+        const c = state.imeCandidates[i];
+        html +=
+          '<button type="button" class="uu-ime-cand" data-ime-cand="' +
+          i +
+          '"' +
+          (i === 0 ? ' data-primary="1"' : '') +
+          '>' +
+          (i === 0 ? '1.' : '') +
+          escapeHtml(c.text) +
+          '</button>';
+      }
+      html += '</div>';
+    } else {
+      html += '<div class="uu-ime-cands">';
+      html += '<button type="button" class="uu-ime-cand" data-quick="1" data-ime-quick="@">@选猫</button>';
+      for (let i = 0; i < QUICK_PHRASES.length; i++) {
+        const qp = escapeHtml(QUICK_PHRASES[i]);
+        html +=
+          '<button type="button" class="uu-ime-cand" data-quick="1" data-ime-quick="' + qp + '">' + qp + '</button>';
+      }
+      html += '</div>';
+    }
+    html += '<button type="button" class="uu-ime-hide-btn" data-ime-hide="1" title="收起键盘">▾</button>';
+    html += '</div>';
+
+    html += '<div class="uu-ime-rows">';
+    if (state.imeLang === 'num') {
+      html += '<div class="uu-ime-row">';
+      for (let i = 0; i < NUM_ROWS[0].length; i++) {
+        const k = escapeHtml(NUM_ROWS[0][i]);
+        html += '<button type="button" class="uu-ime-key" data-ktype="punct" data-kval="' + k + '">' + k + '</button>';
+      }
+      html += '</div><div class="uu-ime-row">';
+      for (let i = 0; i < NUM_ROWS[1].length; i++) {
+        const k = escapeHtml(NUM_ROWS[1][i]);
+        html += '<button type="button" class="uu-ime-key" data-ktype="punct" data-kval="' + k + '">' + k + '</button>';
+      }
+      html += '</div><div class="uu-ime-row">';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="num">ABC</button>';
+      for (let i = 0; i < NUM_ROWS[2].length; i++) {
+        const k = escapeHtml(NUM_ROWS[2][i]);
+        html += '<button type="button" class="uu-ime-key" data-ktype="punct" data-kval="' + k + '">' + k + '</button>';
+      }
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="bs">⌫</button>';
+      html += '</div><div class="uu-ime-row">';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="num">返回</button>';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="lang">中/英</button>';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="newline">换行</button>';
+      html += '<button type="button" class="uu-ime-key" data-wide="space" data-ktype="space">空格</button>';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="clear">清空</button>';
+      html += '<button type="button" class="uu-ime-key" data-wide="send" data-ktype="send">发送 ↵</button>';
+      html += '</div>';
+    } else {
+      const isZh = state.imeLang === 'zh';
+      html += '<div class="uu-ime-row">';
+      for (let i = 0; i < EN_ROWS[0].length; i++) {
+        const ch = EN_ROWS[0][i];
+        const disp = !isZh && state.imeShift ? ch.toUpperCase() : ch;
+        html += '<button type="button" class="uu-ime-key" data-ktype="char" data-kval="' + ch + '">' + disp + '</button>';
+      }
+      html += '</div><div class="uu-ime-row" data-indent="1">';
+      for (let i = 0; i < EN_ROWS[1].length; i++) {
+        const ch = EN_ROWS[1][i];
+        const disp = !isZh && state.imeShift ? ch.toUpperCase() : ch;
+        html += '<button type="button" class="uu-ime-key" data-ktype="char" data-kval="' + ch + '">' + disp + '</button>';
+      }
+      html += '</div><div class="uu-ime-row">';
+      if (isZh) {
+        html +=
+          '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="sep">' +
+          (state.imeBuffer ? "分词'" : '，') +
+          '</button>';
+      } else {
+        html +=
+          '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="shift" data-on="' +
+          (state.imeShift ? '1' : '0') +
+          '">⇧</button>';
+      }
+      for (let i = 0; i < EN_ROWS[2].length; i++) {
+        const ch = EN_ROWS[2][i];
+        const disp = !isZh && state.imeShift ? ch.toUpperCase() : ch;
+        html += '<button type="button" class="uu-ime-key" data-ktype="char" data-kval="' + ch + '">' + disp + '</button>';
+      }
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="bs">⌫</button>';
+      html += '</div><div class="uu-ime-row">';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="num">123</button>';
+      html +=
+        '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="lang" data-on="' +
+        (isZh ? '1' : '0') +
+        '">' +
+        (isZh ? '中/英' : '英/中') +
+        '</button>';
+      html += '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="at">@</button>';
+      html +=
+        '<button type="button" class="uu-ime-key" data-wide="space" data-ktype="space">' +
+        (state.imeBuffer ? '选首选词' : isZh ? '中文拼音' : 'Space') +
+        '</button>';
+      html +=
+        '<button type="button" class="uu-ime-key" data-fn="1" data-ktype="punct" data-kval="' +
+        (isZh ? '。' : '.') +
+        '">' +
+        (isZh ? '。' : '.') +
+        '</button>';
+      html +=
+        '<button type="button" class="uu-ime-key" data-wide="send" data-ktype="send">' +
+        (state.imeBuffer ? '选定' : '发送 ↵') +
+        '</button>';
+      html += '</div>';
+    }
+    html += '</div>';
+    imeEl.innerHTML = html;
   }
 
   function ensureDom() {
@@ -287,6 +640,10 @@
     if (!barEl || !barEl.isConnected) {
       barEl = document.createElement('div');
       barEl.className = 'uu-remote-bar';
+      barEl.addEventListener('pointerdown', function (e) {
+        // Prevent bar buttons from stealing focus from #chat-input
+        if (e.target.closest('[data-uu-cmd="ime"]')) e.preventDefault();
+      });
       barEl.addEventListener('click', function (e) {
         const btn = e.target.closest('[data-uu-cmd]');
         if (!btn) return;
@@ -304,32 +661,11 @@
         } else if (cmd === 'panel') {
           state.panelOpen = !state.panelOpen;
           syncAll();
-        } else if (cmd === 'win-kbd') {
-          if (state.winKbdVisible) {
-            state.winKbdPinned = false;
-            void callTouchKeyboard('hide');
-          } else {
-            state.winKbdPinned = true;
-            const active = document.activeElement;
-            if (!isEditableTextInput(active)) {
-              const ta = document.querySelector('#chat-input, .composer textarea, [data-key="composer"] textarea');
-              if (ta) {
-                ta.focus();
-                state.composerFocused = true;
-              }
-            }
-            syncAll();
-            void callTouchKeyboard('show');
-          }
+        } else if (cmd === 'ime') {
+          if (state.imeOpen) closeImeKeyboard();
+          else openImeKeyboard(true);
         } else if (cmd === 'kbd') {
-          if (state.manualKbdLift || (state.autoKbdLift && state.composerFocused)) {
-            state.manualKbdLift = false;
-            state.autoKbdLift = false;
-          } else {
-            state.manualKbdLift = true;
-            state.autoKbdLift = true;
-          }
-          savePrefs();
+          state.manualKbdLift = !state.manualKbdLift;
           syncAll();
         } else if (cmd === 'phrases') {
           state.phrasesOpen = !state.phrasesOpen;
@@ -352,6 +688,61 @@
       });
       document.body.appendChild(scrimEl);
     }
+
+    if (!imeEl || !imeEl.isConnected) {
+      imeEl = document.createElement('div');
+      imeEl.className = 'uu-ime-dock';
+      imeEl.addEventListener('pointerdown', function (e) {
+        const keyBtn = e.target.closest('.uu-ime-key');
+        const hideBtn = e.target.closest('[data-ime-hide]');
+        // Prevent any tap inside the virtual keyboard from blurring #chat-input!
+        e.preventDefault();
+        if (hideBtn) {
+          closeImeKeyboard();
+          return;
+        }
+        if (!keyBtn) return;
+        keyBtn.setAttribute('data-pressed', '1');
+        const ktype = keyBtn.getAttribute('data-ktype');
+        const kval = keyBtn.getAttribute('data-kval') || '';
+        if (ktype === 'bs') {
+          deleteAtCaret();
+          clearBackspaceTimers();
+          bsHoldTimer = setTimeout(function () {
+            bsRepeatTimer = setInterval(deleteAtCaret, 55);
+          }, 360);
+          return;
+        }
+        handleImeKeyAction(ktype, kval);
+      });
+
+      const releaseKey = function () {
+        clearBackspaceTimers();
+        if (!imeEl) return;
+        const pressed = imeEl.querySelectorAll('[data-pressed="1"]');
+        for (let i = 0; i < pressed.length; i++) pressed[i].removeAttribute('data-pressed');
+      };
+      window.addEventListener('pointerup', releaseKey, true);
+      window.addEventListener('pointercancel', releaseKey, true);
+
+      // Candidate & quick-phrase clicks (fires cleanly when not horizontally dragged!)
+      imeEl.addEventListener('click', function (e) {
+        const candBtn = e.target.closest('[data-ime-cand]');
+        if (candBtn) {
+          e.stopPropagation();
+          pickCandidate(Number(candBtn.getAttribute('data-ime-cand') || 0));
+          return;
+        }
+        const quickBtn = e.target.closest('[data-ime-quick]');
+        if (quickBtn) {
+          e.stopPropagation();
+          const q = quickBtn.getAttribute('data-ime-quick') || '';
+          insertAtCaret(q);
+        }
+      });
+
+      document.body.appendChild(imeEl);
+    }
   }
 
   function hasWorkbenchPanel() {
@@ -360,14 +751,14 @@
 
   function renderBar() {
     if (!barEl) return;
-    const kbdOn = state.manualKbdLift || (state.autoKbdLift && state.composerFocused);
+    const nativePortrait = window.innerHeight > window.innerWidth * 1.2;
     const showPanelBtn = hasWorkbenchPanel();
     let html = '<div class="uu-remote-bar-row"><div class="uu-remote-bar-scroll">';
     html +=
       '<button type="button" class="uu-remote-chip" data-uu-cmd="nav" data-on="' +
       (state.navOpen ? '1' : '0') +
       '">☰会话</button>';
-    if (state.rot !== 'upright') {
+    if (!(state.rot === 'upright' && nativePortrait)) {
       html +=
         '<button type="button" class="uu-remote-chip" data-uu-cmd="cw" data-on="' +
         (state.rot === 'cw' ? '1' : '0') +
@@ -392,13 +783,9 @@
         '</button>';
     }
     html +=
-      '<button type="button" class="uu-remote-chip" data-uu-cmd="win-kbd" data-on="' +
-      (state.winKbdVisible ? '1' : '0') +
-      '" title="弹出/收起 Windows 11 触摸键盘（使用电脑原生输入法）">⌨️键盘</button>';
-    html +=
-      '<button type="button" class="uu-remote-chip" data-uu-cmd="kbd" data-on="' +
-      (kbdOn ? '1' : '0') +
-      '">置顶</button>';
+      '<button type="button" class="uu-remote-chip" data-uu-cmd="ime" data-on="' +
+      (state.imeOpen ? '1' : '0') +
+      '">⌨️键盘</button>';
     html +=
       '<button type="button" class="uu-remote-chip" data-uu-cmd="phrases" data-on="' +
       (state.phrasesOpen ? '1' : '0') +
@@ -412,13 +799,12 @@
       html += '<button type="button" class="uu-remote-phrase-btn" data-uu-cmd="phrase-send" data-send="1">立即发送 ↵</button>';
     }
     for (let i = 0; i < QUICK_PHRASES.length; i++) {
-      const p = QUICK_PHRASES[i];
-      const safe = p.replace(/"/g, '&quot;');
+      const p = escapeHtml(QUICK_PHRASES[i]);
       html +=
         '<button type="button" class="uu-remote-phrase-btn" data-uu-cmd="phrase-fill" data-phrase="' +
-        safe +
+        p +
         '">' +
-        safe +
+        p +
         '</button>';
     }
     html += '</div>';
@@ -426,9 +812,11 @@
   }
 
   function teardownDomAndAttrs() {
+    clearBackspaceTimers();
     const root = document.documentElement;
     root.removeAttribute('data-uu-mobile');
     root.removeAttribute('data-uu-rot');
+    root.removeAttribute('data-uu-ime-open');
     root.removeAttribute('data-uu-kbd-lift');
     root.removeAttribute('data-uu-phrases');
     root.removeAttribute('data-uu-panel');
@@ -438,6 +826,7 @@
     root.style.removeProperty('--uu-vh');
     root.style.removeProperty('--uu-scale');
     root.style.removeProperty('--uu-chrome-h');
+    root.style.removeProperty('--uu-ime-h');
     root.style.removeProperty('--uu-transform');
     if (pillEl) {
       pillEl.remove();
@@ -450,6 +839,10 @@
     if (scrimEl) {
       scrimEl.remove();
       scrimEl = null;
+    }
+    if (imeEl) {
+      imeEl.remove();
+      imeEl = null;
     }
   }
 
@@ -464,6 +857,7 @@
     if (state.rot === 'off') {
       root.removeAttribute('data-uu-mobile');
       root.removeAttribute('data-uu-rot');
+      root.removeAttribute('data-uu-ime-open');
       root.removeAttribute('data-uu-kbd-lift');
       root.removeAttribute('data-uu-phrases');
       root.removeAttribute('data-uu-panel');
@@ -494,15 +888,10 @@
       transform = 'translateY(' + H + 'px) rotate(-90deg) scale(' + scale.toFixed(5) + ')';
     } else {
       const nativePortrait = H > W * 1.2;
-      // Match the physical display aspect instead of a fixed 412x845 handset
-      // box.  The stage is still a 412-CSS-px mobile layout; scaling it up is
-      // geometry, not a rotation, so Android's portrait keyboard remains valid.
       const targetH = nativePortrait
         ? Math.max(480, Math.round(targetW * (H / W)))
         : Math.min(920, Math.max(680, Math.round(targetW * 2.05)));
-      scale = nativePortrait
-        ? Math.min(W / targetW, H / targetH)
-        : Math.min(1, H / targetH, W / targetW);
+      scale = nativePortrait ? Math.min(W / targetW, H / targetH) : Math.min(1, H / targetH, W / targetW);
       logicalH = H / scale;
       transform = 'translateX(-50%) scale(' + scale.toFixed(5) + ')';
     }
@@ -516,13 +905,10 @@
     root.style.setProperty('--uu-chrome-h', chromeH + 'px');
     root.style.setProperty('--uu-transform', transform);
 
-    if (!state.winKbdWarmed) {
-      state.winKbdWarmed = true;
-      void callTouchKeyboard('status');
-    }
+    if (state.imeOpen) root.setAttribute('data-uu-ime-open', '1');
+    else root.removeAttribute('data-uu-ime-open');
 
-    const kbdOn = state.manualKbdLift || (state.autoKbdLift && state.composerFocused);
-    if (kbdOn) root.setAttribute('data-uu-kbd-lift', '1');
+    if (state.manualKbdLift && !state.imeOpen) root.setAttribute('data-uu-kbd-lift', '1');
     else root.removeAttribute('data-uu-kbd-lift');
 
     if (state.phrasesOpen) root.setAttribute('data-uu-phrases', '1');
@@ -532,6 +918,7 @@
     else root.removeAttribute('data-uu-panel');
 
     renderBar();
+    if (state.imeOpen) renderIme();
   }
 
   /* ── Rotation-Aware Finger Press-and-Drag Scroll + Inertia Engine ── */
@@ -575,7 +962,6 @@
       if (!delta) return true;
       const cs = getComputedStyle(el);
       if (cs.flexDirection === 'column-reverse') {
-        // In column-reverse (#stream.stick-end), scrollTop is in [-range, 0]
         return delta > 0 ? el.scrollTop < -0.5 : el.scrollTop > -(range - 0.5);
       }
       return delta > 0 ? el.scrollTop < range - 0.5 : el.scrollTop > 0.5;
@@ -595,7 +981,7 @@
 
   function findScrollable(startEl, vdx, vdy) {
     if (!startEl || !startEl.closest) return null;
-    if (startEl.closest('[data-uu-nodrag], input[type="range"]')) return null;
+    if (startEl.closest('[data-uu-nodrag], .uu-ime-rows, input[type="range"]')) return null;
     const preferY = Math.abs(vdy) >= Math.abs(vdx);
     const wantScrollTopDelta = -vdy;
     const wantScrollLeftDelta = -vdx;
@@ -648,9 +1034,21 @@
     function (e) {
       if (state.rot === 'off' || !isPluginEnabled()) return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      cancelInertia();
       const target = e.target && e.target.nodeType === 1 ? e.target : e.target && e.target.parentElement;
       if (!target) return;
+
+      // Auto-hide built-in keyboard when user taps chat stream / header outside composer & keyboard!
+      if (
+        state.imeOpen &&
+        !target.closest(
+          '.uu-ime-dock, .uu-remote-bar, .composer, .composer-wrap, [data-key="composer"], .pop-host[data-pop="chat.pop"], input, textarea',
+        )
+      ) {
+        closeImeKeyboard();
+      }
+
+      if (target.closest('.uu-ime-rows')) return;
+      cancelInertia();
       drag.active = true;
       drag.engaged = false;
       drag.pointerId = e.pointerId;
@@ -737,11 +1135,16 @@
         e.stopPropagation();
         return;
       }
-      // Auto-dismiss Win11 touch keyboard after clicking native Send button
-      if (state.rot === 'upright' && !state.winKbdPinned) {
-        const sendBtn = e.target && e.target.closest ? e.target.closest('[data-act="send"]') : null;
+      // Also open built-in keyboard when tapping an already-focused input!
+      if (state.rot !== 'off' && isPluginEnabled()) {
+        const t = e.target && e.target.nodeType === 1 ? e.target : null;
+        if (t && isEditableTextInput(t)) {
+          activeInputEl = t;
+          openImeKeyboard(false);
+        }
+        const sendBtn = t && t.closest ? t.closest('[data-act="send"]') : null;
         if (sendBtn && sendBtn.closest('.composer, .composer-wrap, [data-key="composer"]')) {
-          dismissWinKbdAfterSend();
+          setTimeout(closeImeKeyboard, 60);
         }
       }
       // Auto-close mobile nav drawer after selecting a conversation or route item
@@ -762,7 +1165,7 @@
     true,
   );
 
-  /* Remap mouse wheel axes when rotated 90° so UU virtual wheel also scrolls in the right direction */
+  /* Remap mouse wheel axes when rotated 90° */
   window.addEventListener(
     'wheel',
     function (e) {
@@ -776,67 +1179,24 @@
     { capture: true, passive: false },
   );
 
-  /* Auto-lift composer & auto-pop Windows 11 Touch Keyboard when an input is focused in upright portrait mode */
+  /* Auto-open Built-in Upright Pinyin Keyboard whenever an editable input is focused in mobile mode! */
   document.addEventListener(
     'focusin',
     function (e) {
       const t = e.target;
-      if (!t || !t.matches) return;
-      const isComposerBox = t.matches('#chat-input, .composer textarea, [data-key="composer"] textarea');
-      if (isComposerBox) {
-        state.composerFocused = true;
-        if (state.rot !== 'off') syncAll();
-      }
-      if (state.rot === 'upright' && isPluginEnabled() && (isComposerBox || isEditableTextInput(t))) {
-        void callTouchKeyboard('show');
+      if (!t || !isEditableTextInput(t)) return;
+      activeInputEl = t;
+      if (state.rot !== 'off' && isPluginEnabled()) {
+        openImeKeyboard(false);
       }
     },
     true,
   );
 
-  document.addEventListener(
-    'focusout',
-    function (e) {
-      const t = e.target;
-      if (!t || !t.matches) return;
-      const wasComposerBox = t.matches('#chat-input, .composer textarea, [data-key="composer"] textarea');
-      if (!wasComposerBox && !isEditableTextInput(t)) return;
-      setTimeout(function () {
-        const active = document.activeElement;
-        const stillInComposer =
-          active &&
-          active.closest &&
-          active.closest('.composer-wrap, [data-key="composer"], .pop-host[data-pop="chat.pop"], .uu-remote-bar');
-        if (wasComposerBox && !stillInComposer) {
-          state.composerFocused = false;
-          if (state.rot !== 'off') syncAll();
-        }
-        if (state.rot === 'upright' && !state.winKbdPinned && !stillInComposer && !isEditableTextInput(active)) {
-          void callTouchKeyboard('hide');
-        }
-      }, 180);
-    },
-    true,
-  );
-
-  /* Escape / Alt+Shift+U quick toggle & Enter-to-send auto-hide */
   window.addEventListener('keydown', function (e) {
     if (e.altKey && e.shiftKey && (e.key === 'U' || e.key === 'u')) {
       e.preventDefault();
       setRot(state.rot === 'off' ? state.lastRot || 'cw' : 'off');
-      return;
-    }
-    if (
-      state.rot === 'upright' &&
-      !state.winKbdPinned &&
-      e.key === 'Enter' &&
-      !e.shiftKey &&
-      !e.isComposing &&
-      e.target &&
-      e.target.matches &&
-      e.target.matches('#chat-input, .composer textarea, [data-key="composer"] textarea')
-    ) {
-      dismissWinKbdAfterSend();
     }
   });
 
@@ -864,18 +1224,22 @@
 
   setInterval(function () {
     if (!isPluginEnabled()) {
-      if (pillEl || barEl || document.documentElement.hasAttribute('data-uu-mobile')) {
+      if (pillEl || barEl || imeEl || document.documentElement.hasAttribute('data-uu-mobile')) {
         syncAll();
       }
       return;
     }
-    if (!pillEl || !pillEl.isConnected || !barEl || !barEl.isConnected) {
+    if (!pillEl || !pillEl.isConnected || !barEl || !barEl.isConnected || !imeEl || !imeEl.isConnected) {
       syncAll();
     }
   }, 1500);
 
   window.__CLOWDER_UU_REMOTE_CONSOLE__ = {
     setRot: setRot,
+    openIme: function () {
+      openImeKeyboard(true);
+    },
+    closeIme: closeImeKeyboard,
     getState: function () {
       return Object.assign({}, state);
     },
