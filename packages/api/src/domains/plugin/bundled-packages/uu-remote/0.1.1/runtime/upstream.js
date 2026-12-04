@@ -31,10 +31,18 @@ function envApiOrigin() {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? `http://127.0.0.1:${port}` : null;
 }
 
+function envWebOrigin() {
+  const raw = process.env.FRONTEND_PORT ?? process.env.WEB_PORT;
+  const port = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? `http://127.0.0.1:${port}` : null;
+}
+
 export class UpstreamClient {
   #explicitBase;
+  #explicitWebBase;
   #externalEndpoint;
   #resolvedBase = null;
+  #resolvedWebBase = null;
   #agent = new Agent({ keepAlive: true, maxSockets: 8 });
   #timeoutMs;
   #session = null;
@@ -42,12 +50,32 @@ export class UpstreamClient {
 
   constructor(options = {}) {
     this.#explicitBase = options.baseUrl ?? null;
+    this.#explicitWebBase = options.webBaseUrl ?? null;
     this.#externalEndpoint = options.externalEndpoint ?? null;
     this.#timeoutMs = options.timeoutMs ?? 25_000;
   }
 
   close() {
     this.#agent.destroy();
+  }
+
+  async resolveWebOrigin() {
+    if (this.#explicitWebBase) return this.#explicitWebBase;
+    if (this.#explicitBase) return this.#explicitBase;
+    if (this.#resolvedWebBase) return this.#resolvedWebBase;
+    const fromEnv = envWebOrigin();
+    if (fromEnv) {
+      this.#resolvedWebBase = fromEnv;
+      return fromEnv;
+    }
+    const apiBase = await this.resolveBaseUrl();
+    const apiPort = Number.parseInt(new URL(apiBase).port, 10);
+    if (Number.isInteger(apiPort) && apiPort > 1024) {
+      const sibling = `http://127.0.0.1:${apiPort - 1}`;
+      this.#resolvedWebBase = sibling;
+      return sibling;
+    }
+    return 'http://127.0.0.1:3003';
   }
 
   async resolveBaseUrl() {

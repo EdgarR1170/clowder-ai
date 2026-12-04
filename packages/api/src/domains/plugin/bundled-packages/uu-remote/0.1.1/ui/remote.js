@@ -89,7 +89,48 @@
     routing: { loading: false, targetNames: [], reasonLabel: '服务端自动路由预览' },
     busy: false,
     toast: null,
+    rot: 'off', // 'off' | 'cw' | 'ccw'
+    rotScale: 1,
   };
+
+  function syncStandaloneRotation() {
+    const root = document.documentElement;
+    if (bootMode !== 'standalone' || state.rot === 'off') {
+      root.removeAttribute('data-remote-rot');
+      root.style.removeProperty('--remote-vw');
+      root.style.removeProperty('--remote-vh');
+      root.style.removeProperty('--remote-transform');
+      state.rotScale = 1;
+      return;
+    }
+    const W = Math.max(320, window.innerWidth || 1280);
+    const H = Math.max(320, window.innerHeight || 720);
+    const targetW = 412;
+    const scale = H / targetW;
+    const logicalH = W / scale;
+    const transform =
+      state.rot === 'cw'
+        ? `translateX(${W}px) rotate(90deg) scale(${scale.toFixed(5)})`
+        : `translateY(${H}px) rotate(-90deg) scale(${scale.toFixed(5)})`;
+    state.rotScale = scale;
+    root.setAttribute('data-remote-rot', state.rot);
+    root.style.setProperty('--remote-vw', `${targetW}px`);
+    root.style.setProperty('--remote-vh', `${logicalH.toFixed(2)}px`);
+    root.style.setProperty('--remote-transform', transform);
+  }
+
+  function createAvatarBadge(catId, avatarDataUrl, altText, fallbackEmoji = '🐾') {
+    const src =
+      avatarDataUrl || (bootMode === 'standalone' && catId ? `/remote/api/avatar/${encodeURIComponent(catId)}` : '');
+    if (!src) return document.createTextNode(fallbackEmoji);
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = altText || '';
+    img.addEventListener('error', () => {
+      img.replaceWith(document.createTextNode(fallbackEmoji));
+    });
+    return img;
+  }
 
   let toastTimer = null;
   let routingTimer = null;
@@ -686,13 +727,23 @@
           'div',
           { className: 'cat-pills' },
           (state.data.cats || []).map((cat) =>
-            h('button', {
-              type: 'button',
-              'data-cat-name': cat.name,
-              className: `cat-pill${state.draft.includes(`@${cat.name}`) ? ' active' : ''}`,
-              text: `🐾 ${cat.name}`,
-              onClick: () => toggleCatMention(cat.name),
-            }),
+            h(
+              'button',
+              {
+                type: 'button',
+                'data-cat-name': cat.name,
+                className: `cat-pill${state.draft.includes(`@${cat.name}`) ? ' active' : ''}`,
+                onClick: () => toggleCatMention(cat.name),
+              },
+              [
+                h('span', { className: 'cat-pill-avatar' }, [
+                  cat.hasAvatar || cat.avatarDataUrl
+                    ? createAvatarBadge(cat.catId, cat.avatarDataUrl, cat.name, '🐾')
+                    : '🐾',
+                ]),
+                h('span', { text: cat.name }),
+              ],
+            ),
           ),
         ),
         h('textarea', {
@@ -731,10 +782,8 @@
     const isExpanded = state.expandedMessages.has(msg.id);
     const bodyText = msg.collapsed && !isExpanded ? msg.preview : msg.full || msg.preview;
     const avatarChildren = [];
-    if (bootMode === 'standalone' && msg.hasAvatar && msg.catId) {
-      avatarChildren.push(
-        h('img', { src: `/remote/api/avatar/${encodeURIComponent(msg.catId)}`, alt: msg.senderName }),
-      );
+    if (msg.role !== 'user' && (msg.avatarDataUrl || (bootMode === 'standalone' && msg.hasAvatar && msg.catId))) {
+      avatarChildren.push(createAvatarBadge(msg.catId, msg.avatarDataUrl, msg.senderName, '🐾'));
     } else {
       avatarChildren.push(msg.role === 'user' ? '🧑' : '🐾');
     }
@@ -782,6 +831,32 @@
           ]),
         ]),
         h('div', { className: 'topbar-actions' }, [
+          bootMode === 'standalone'
+            ? h('button', {
+                type: 'button',
+                className: `btn-compact${state.rot === 'cw' ? ' active-rot' : ''}`,
+                text: state.rot === 'cw' ? '还原0°' : '↻90°',
+                title: '在电脑屏幕上右旋 90° 显示，配合手机 UU 远程旋转屏幕满屏竖屏查看',
+                onClick: () => {
+                  state.rot = state.rot === 'cw' ? 'off' : 'cw';
+                  syncStandaloneRotation();
+                  render();
+                },
+              })
+            : null,
+          bootMode === 'standalone'
+            ? h('button', {
+                type: 'button',
+                className: `btn-compact${state.rot === 'ccw' ? ' active-rot' : ''}`,
+                text: state.rot === 'ccw' ? '还原0°' : '↺90°',
+                title: '在电脑屏幕上左旋 90° 显示',
+                onClick: () => {
+                  state.rot = state.rot === 'ccw' ? 'off' : 'ccw';
+                  syncStandaloneRotation();
+                  render();
+                },
+              })
+            : null,
           h('button', {
             type: 'button',
             className: 'btn-compact',
@@ -791,7 +866,7 @@
           h('button', {
             type: 'button',
             className: 'btn-compact',
-            text: 'UU窗',
+            text: 'UU指南',
             onClick: () => {
               state.sheet = 'guide';
               render();
@@ -824,19 +899,37 @@
     const pdlBanner =
       bootMode === 'pdl-frame'
         ? h('div', { className: 'pdl-host-banner' }, [
-            h('span', { text: '建议弹出独立竖屏窗，供手机 UU 远程满屏捕获' }),
-            h('button', {
-              type: 'button',
-              className: 'btn-compact',
-              text: '弹出竖屏窗',
-              onClick: () =>
-                runMutation(async () => {
-                  const res = await rpc('open-window', {});
-                  showToast(res.message || '已弹出竖屏窗');
-                }),
-            }),
+            h('span', { text: '推荐：直接将当前电脑原生猫猫会话旋转 90° 满屏竖屏' }),
+            h('div', { className: 'topbar-actions' }, [
+              h('button', {
+                type: 'button',
+                className: 'btn-compact active-rot',
+                text: '↻ 90° 原生竖屏',
+                onClick: () => {
+                  window.parent.postMessage({ type: 'clowder:uu-remote:set-rot', rot: 'cw' }, '*');
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'btn-compact',
+                text: '↺ 90°',
+                onClick: () => {
+                  window.parent.postMessage({ type: 'clowder:uu-remote:set-rot', rot: 'ccw' }, '*');
+                },
+              }),
+            ]),
           ])
-        : null;
+        : d?.server?.nativeConsoleUrl
+          ? h('div', { className: 'pdl-host-banner' }, [
+              h('span', { text: '想保留全部猫猫流式动效与原生卡片？可切到原生竖屏会话' }),
+              h('a', {
+                className: 'btn-compact',
+                href: d.server.nativeConsoleUrl,
+                style: 'text-decoration:none;display:inline-flex;align-items:center;',
+                text: '打开原生竖屏 ↗',
+              }),
+            ])
+          : null;
 
     const mainChildren = [];
     if (state.loading && !d) {
@@ -970,8 +1063,109 @@
       const activeId = document.activeElement?.id;
       if (activeId === 'top-composer-input') return;
     }
+    syncStandaloneRotation();
     rootEl.replaceChildren(shell);
   }
+
+  /* Finger press-and-drag scroll engine for UU Remote mouse-emulation mode */
+  (() => {
+    let active = false;
+    let engaged = false;
+    let pid = null;
+    let scroller = null;
+    let sx = 0;
+    let sy = 0;
+    let lx = 0;
+    let ly = 0;
+    let swallowUntil = 0;
+
+    function toLocal(dx, dy) {
+      const s = state.rotScale || 1;
+      if (state.rot === 'cw') return { x: dy / s, y: -dx / s };
+      if (state.rot === 'ccw') return { x: -dy / s, y: dx / s };
+      return { x: dx, y: dy };
+    }
+
+    function pickScroller(startEl, vdx, vdy) {
+      const preferX = Math.abs(vdx) > Math.abs(vdy);
+      for (let el = startEl; el && el !== document.documentElement; el = el.parentElement) {
+        if (preferX && el.scrollWidth > el.clientWidth + 2) {
+          const ovx = getComputedStyle(el).overflowX;
+          if (ovx === 'auto' || ovx === 'scroll') return el;
+        }
+        if (!preferX && el.scrollHeight > el.clientHeight + 2) {
+          if (el.tagName === 'TEXTAREA') return el;
+          const ovy = getComputedStyle(el).overflowY;
+          if (ovy === 'auto' || ovy === 'scroll') return el;
+        }
+      }
+      return document.scrollingElement || document.documentElement;
+    }
+
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        const target = e.target && e.target.nodeType === 1 ? e.target : null;
+        if (!target) return;
+        active = true;
+        engaged = false;
+        pid = e.pointerId;
+        scroller = target;
+        sx = lx = e.clientX;
+        sy = ly = e.clientY;
+      },
+      true,
+    );
+
+    window.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!active || e.pointerId !== pid) return;
+        const total = toLocal(e.clientX - sx, e.clientY - sy);
+        if (!engaged) {
+          if (Math.hypot(total.x, total.y) < 6.5) return;
+          scroller = pickScroller(scroller, total.x, total.y);
+          engaged = true;
+          lx = e.clientX;
+          ly = e.clientY;
+          document.documentElement.setAttribute('data-remote-dragging', '1');
+        }
+        const step = toLocal(e.clientX - lx, e.clientY - ly);
+        lx = e.clientX;
+        ly = e.clientY;
+        if (scroller) scroller.scrollBy({ left: -step.x, top: -step.y, behavior: 'instant' });
+        e.preventDefault();
+      },
+      { capture: true, passive: false },
+    );
+
+    const endDrag = (e) => {
+      if (!active || (e && pid !== null && e.pointerId !== pid)) return;
+      if (engaged) swallowUntil = performance.now() + 250;
+      active = false;
+      engaged = false;
+      pid = null;
+      document.documentElement.removeAttribute('data-remote-dragging');
+    };
+    window.addEventListener('pointerup', endDrag, true);
+    window.addEventListener('pointercancel', endDrag, true);
+    window.addEventListener(
+      'click',
+      (e) => {
+        if (performance.now() < swallowUntil) {
+          swallowUntil = 0;
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true,
+    );
+  })();
+
+  window.addEventListener('resize', () => {
+    if (state.rot !== 'off') syncStandaloneRotation();
+  });
 
   void refreshDashboard(false);
   pollTimer = setInterval(() => {

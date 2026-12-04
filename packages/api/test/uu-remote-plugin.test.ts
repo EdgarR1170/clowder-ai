@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.0/runtime/index.js';
+import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.1/runtime/index.js';
 import { FilesystemVerifiedPluginPackageLocator } from '../src/domains/plugin/external-runtime/filesystem-package-locator.js';
 import { HostInventoryControlPlane } from '../src/domains/plugin/host-inventory/control-plane.js';
 import { MemoryPluginInventoryStore } from '../src/domains/plugin/host-inventory/stores.js';
@@ -57,12 +57,40 @@ function createMockUpstreamApi() {
       return json(403, { error: 'Missing upstream CSRF token' });
     }
 
+    if (method === 'GET' && url === '/avatars/ragdoll.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' });
+      res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
+      return;
+    }
+
     if (method === 'GET' && url === '/api/cats') {
       return json(200, {
         cats: [
-          { catId: 'opus', nickname: '布偶猫', breed: 'ragdoll', available: true },
-          { catId: 'codex', nickname: '缅因猫', breed: 'mainecoon', available: true },
-          { catId: 'gemini', nickname: '暹罗猫', breed: 'siamese', available: true },
+          {
+            id: 'opus',
+            nickname: '布偶猫',
+            breed: 'ragdoll',
+            avatar: '/avatars/ragdoll.svg',
+            roster: { family: 'claude', roles: ['architect'], lead: true, available: true },
+          },
+          {
+            id: 'codex',
+            nickname: '缅因猫',
+            breed: 'mainecoon',
+            roster: { family: 'codex', roles: ['reviewer'], lead: false, available: true },
+          },
+          {
+            id: 'gemini',
+            nickname: '暹罗猫',
+            breed: 'siamese',
+            roster: { family: 'gemini', roles: ['designer'], lead: false, available: true },
+          },
+          {
+            id: 'dot-retired',
+            nickname: '停用测试猫',
+            breed: 'turkish-van',
+            roster: { family: 'other', roles: [], lead: false, available: false },
+          },
         ],
       });
     }
@@ -250,8 +278,13 @@ test('official.uu-remote installs from bundled archive and exposes valid PDL con
   });
 
   const consoleData = await assets.readConsole('official.uu-remote');
+  assert.equal(entry.version, '0.1.1');
   assert.equal(consoleData.pdl?.ns, 'uuRemote');
   assert.ok(consoleData.pdl?.views?.['uuRemote.panel']);
+  assert.equal(consoleData.components?.css.length, 1);
+  assert.equal(consoleData.components?.js.length, 1);
+  assert.match(consoleData.components?.js[0] ?? '', /plugin:official\.uu-remote\/hud/);
+  assert.match(consoleData.components?.css[0] ?? '', /data-uu-rot/);
   assert.ok(consoleData.i18n?.zh);
   assert.ok(consoleData.i18n?.en);
 
@@ -355,6 +388,16 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
     assert.equal(dash.counts.running, 1);
     assert.equal(dash.activeExecutions[0].catName, '缅因猫');
     assert.equal(dash.activeThread.messages[0].collapsed, true);
+    assert.deepEqual(
+      dash.cats.map((c: { catId: string }) => c.catId),
+      ['opus', 'codex', 'gemini'],
+      'disabled cats with roster.available=false must be excluded from composer cats',
+    );
+    assert.match(dash.cats[0].avatarDataUrl ?? '', /^data:image\/svg\+xml;base64,/);
+
+    const avatarRes = await realFetch(`${remoteOrigin}/remote/api/avatar/opus`);
+    assert.equal(avatarRes.status, 200);
+    assert.match(avatarRes.headers.get('content-type') ?? '', /^image\/svg\+xml/);
 
     // 5. Server-truth routing preview + owner message send
     const preview = await callRpc('routing-preview', { threadId: 'thread-1', content: '@布偶猫 继续推进' });

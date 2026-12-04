@@ -2,13 +2,13 @@ import { validateManifest } from '@clowder-ai/plugin-contract';
 
 const rawManifest = {
   pluginId: 'official.uu-remote',
-  version: '0.1.0',
+  version: '0.1.1',
   contractVersion: '0.4.0-candidate.0',
   name: 'UU 远程竖屏工作台',
   description: {
-    default: '适配网易 UU 远程串流的手机竖屏猫猫巡检、防误触审批与置顶输入工作台。',
+    default: '原生猫猫会话一键 90° 竖屏旋转、手指按住滑动滚轮与防遮挡置顶输入，专为网易 UU 远程串流打造。',
     translations: {
-      en: 'Portrait mobile inspection, touch-safe approval, and top-anchored composer workspace tailored for NetEase UU Remote streaming.',
+      en: 'One-tap 90° portrait screen rotation on native Clowder sessions, finger press-drag scrolling, and top-lifted composer for NetEase UU Remote.',
     },
   },
   icon: {
@@ -17,13 +17,13 @@ const rawManifest = {
   },
   steps: [
     {
-      text: '启用插件后，本机回环自动开启 http://127.0.0.1:48125/remote（仅限本机访问，零公网暴露）。',
+      text: '启用插件后，Clowder 主界面左下角自动出现「UU 竖屏旋转（↻90° / ↺90°）」胶囊，直接复用原生猫猫动态会话。',
     },
     {
-      text: '点击下方「弹出独立竖屏伴侣窗 (430×932)」或从左下角侧栏打开面板，不影响桌面多栏布局。',
+      text: '在电脑或远控画面中点「↻90°（或 ↺90°）」，再在手机「网易 UU 远程」中点「旋转屏幕」，画面即可正立铺满整个手机竖屏。',
     },
     {
-      text: '手机打开「网易 UU 远程」连接本机，切换至竖屏伴侣窗（或开启 UU 虚拟竖屏 + 触控模式 + 主机隐私屏）即可单手推进任务与审批。',
+      text: '手指直接按住会话流或输入框上下滑动即可顺畅滚动（无需悬浮球滚轮）；点输入栏自动置顶防软键盘遮挡，也可点「⚡快捷」免打字发话。',
     },
   ],
   test: {

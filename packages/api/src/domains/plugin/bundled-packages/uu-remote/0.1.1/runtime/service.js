@@ -95,8 +95,30 @@ export async function readValidatedConfig(configPort, listenPortOverride) {
   };
 }
 
+function isCatActive(cat) {
+  if (!cat || typeof cat !== 'object') return false;
+  if (cat.enabled === false || cat.disabled === true) return false;
+  if (cat.roster && typeof cat.roster === 'object') {
+    return cat.roster.available !== false;
+  }
+  return cat.available !== false;
+}
+
+function isSafeAvatarPath(rawPath) {
+  if (typeof rawPath !== 'string') return false;
+  if (!rawPath.startsWith('/') || rawPath.startsWith('//') || rawPath.includes('..') || rawPath.includes('\\')) {
+    return false;
+  }
+  return (
+    rawPath.startsWith('/api/') ||
+    rawPath.startsWith('/uploads/') ||
+    rawPath.startsWith('/avatars/') ||
+    rawPath.startsWith('/assets/')
+  );
+}
+
 export class RemoteWorkspaceService {
-  #catsCache = { at: 0, list: [], names: new Map(), avatars: new Map() };
+  #catsCache = { at: 0, list: [], names: new Map(), avatars: new Map(), avatarDataUrls: new Map() };
 
   constructor(options) {
     this.host = options.host;
@@ -114,21 +136,60 @@ export class RemoteWorkspaceService {
     const rawCats = Array.isArray(res?.cats) ? res.cats : [];
     const names = new Map();
     const avatars = new Map();
+    const avatarDataUrls = new Map(this.#catsCache.avatarDataUrls);
     const list = rawCats.map((cat) => {
       const catId = String(cat.catId ?? cat.id ?? '');
       const name = String(cat.nickname ?? cat.displayName ?? cat.name ?? catId);
+      const avatarPath = typeof cat.avatar === 'string' && isSafeAvatarPath(cat.avatar) ? cat.avatar : null;
       names.set(catId, name);
-      if (typeof cat.avatar === 'string' && cat.avatar.startsWith('/')) avatars.set(catId, cat.avatar);
+      if (avatarPath) avatars.set(catId, avatarPath);
       return {
         catId,
         name,
         family: inferCatFamily(cat),
-        available: cat.available !== false,
-        hasAvatar: typeof cat.avatar === 'string' && cat.avatar.startsWith('/'),
+        available: isCatActive(cat),
+        hasAvatar: Boolean(avatarPath),
       };
     });
-    this.#catsCache = { at: Date.now(), list, names, avatars };
+    this.#catsCache = { at: Date.now(), list, names, avatars, avatarDataUrls };
+    await Promise.all(
+      list
+        .filter((cat) => cat.available && cat.hasAvatar && !avatarDataUrls.has(cat.catId))
+        .map(async (cat) => {
+          const loaded = await this.#fetchAvatarBytes(avatars.get(cat.catId));
+          if (loaded && loaded.bytes.length <= 256 * 1024) {
+            avatarDataUrls.set(cat.catId, `data:${loaded.contentType};base64,${loaded.bytes.toString('base64')}`);
+          }
+        }),
+    );
     return this.#catsCache;
+  }
+
+  async #fetchAvatarBytes(avatarPath) {
+    if (!isSafeAvatarPath(avatarPath)) return null;
+    const session = await this.upstream.session().catch(() => null);
+    const headers = { accept: 'image/*', ...(session ? { cookie: session.cookie } : {}) };
+    const apiBase = await this.upstream.resolveBaseUrl();
+    const webBase = await this.upstream.resolveWebOrigin();
+    const bases =
+      avatarPath.startsWith('/avatars/') || avatarPath.startsWith('/assets/')
+        ? webBase === apiBase
+          ? [webBase]
+          : [webBase, apiBase]
+        : webBase === apiBase
+          ? [apiBase]
+          : [apiBase, webBase];
+
+    for (const base of bases) {
+      const res = await this.upstream.raw('GET', avatarPath, { base, headers, timeoutMs: 3500 }).catch(() => null);
+      const type = String(res?.headers?.['content-type'] ?? '')
+        .split(';')[0]
+        .trim();
+      if (res && res.status === 200 && type.startsWith('image/') && res.body.length <= 2 * 1024 * 1024) {
+        return { contentType: type, bytes: res.body };
+      }
+    }
+    return null;
   }
 
   async activity() {
@@ -196,9 +257,15 @@ export class RemoteWorkspaceService {
       null;
 
     const activeThread = selectedThreadId ? await this.threadDetail({ threadId: selectedThreadId }) : null;
+    const threadCatSet =
+      activeThread?.activeCatIds && activeThread.activeCatIds.length > 0 ? new Set(activeThread.activeCatIds) : null;
+    const webOrigin = await this.upstream.resolveWebOrigin().catch(() => 'http://127.0.0.1:3003');
 
     return {
-      server: this.serverStatus(),
+      server: {
+        ...this.serverStatus(),
+        nativeConsoleUrl: `${webOrigin}/?uu_rot=cw`,
+      },
       config: {
         holdToApproveMs: cfg.ok ? cfg.holdToApproveMs : 600,
         quickPhrases: cfg.ok ? cfg.quickPhrases : DEFAULT_QUICK_PHRASES,
@@ -210,7 +277,12 @@ export class RemoteWorkspaceService {
       decisions,
       activeExecutions,
       threads,
-      cats: cats.list.filter((c) => c.available),
+      cats: cats.list
+        .filter((c) => c.available && (!threadCatSet || threadCatSet.has(c.catId)))
+        .map((c) => ({
+          ...c,
+          avatarDataUrl: cats.avatarDataUrls.get(c.catId) ?? null,
+        })),
       activeThread,
     };
   }
@@ -226,6 +298,23 @@ export class RemoteWorkspaceService {
       this.upstream.json('GET', `/api/threads/${encodeURIComponent(threadId)}`).catch(() => null),
       this.upstream.json('GET', `/api/messages?threadId=${encodeURIComponent(threadId)}&limit=${limit}${before}`),
     ]);
+    const rawThreadCats = Array.isArray(threadInfo?.cats)
+      ? threadInfo.cats
+      : Array.isArray(threadInfo?.catIds)
+        ? threadInfo.catIds
+        : null;
+    const activeCatIds = rawThreadCats
+      ? rawThreadCats
+          .map((item) =>
+            typeof item === 'string'
+              ? item
+              : item && typeof item === 'object'
+                ? String(item.catId ?? item.id ?? '')
+                : '',
+          )
+          .filter(Boolean)
+      : null;
+
     const catById = new Map(cats.list.map((c) => [c.catId, c]));
     const rawMessages = Array.isArray(msgRes?.messages) ? msgRes.messages : [];
     const messages = rawMessages
@@ -234,14 +323,16 @@ export class RemoteWorkspaceService {
         const senderId = String(m.catId ?? m.senderId ?? m.userId ?? '');
         const isUser = m.role === 'user' || (!m.catId && m.sender !== 'cat' && m.from?.kind !== 'agent');
         const cat = !isUser ? (catById.get(senderId) ?? catById.get(String(m.sender ?? ''))) : null;
+        const resolvedCatId = cat?.catId ?? (isUser ? null : senderId || null);
         const shaped = splitCollapsibleContent(m.content ?? '');
         return {
           id: String(m.id ?? m.messageId ?? ''),
           role: isUser ? 'user' : 'cat',
           senderName: isUser ? '你' : (cat?.name ?? cats.names.get(senderId) ?? (senderId || '猫猫')),
-          catId: cat?.catId ?? (isUser ? null : senderId || null),
+          catId: resolvedCatId,
           family: cat?.family ?? 'ragdoll',
           hasAvatar: Boolean(cat?.hasAvatar),
+          avatarDataUrl: resolvedCatId ? (cats.avatarDataUrls.get(resolvedCatId) ?? null) : null,
           timestamp: Number(m.timestamp ?? m.createdAt ?? 0),
           ...shaped,
         };
@@ -252,6 +343,7 @@ export class RemoteWorkspaceService {
       title: String(threadInfo?.title ?? '').trim() || '当前对话',
       hasMore: Boolean(msgRes?.hasMore),
       nextBefore: typeof msgRes?.historyPageCursor === 'string' ? msgRes.historyPageCursor : null,
+      activeCatIds,
       messages,
     };
   }
@@ -314,20 +406,8 @@ export class RemoteWorkspaceService {
   async readAvatar(catId) {
     const cats = await this.#loadCats();
     const avatarPath = cats.avatars.get(catId);
-    if (!avatarPath || (!avatarPath.startsWith('/api/') && !avatarPath.startsWith('/uploads/'))) {
-      return null;
-    }
-    const session = await this.upstream.session().catch(() => null);
-    const res = await this.upstream
-      .raw('GET', avatarPath, {
-        headers: { accept: 'image/*', ...(session ? { cookie: session.cookie } : {}) },
-      })
-      .catch(() => null);
-    const type = String(res?.headers?.['content-type'] ?? '');
-    if (!res || res.status !== 200 || !type.startsWith('image/') || res.body.length > 2 * 1024 * 1024) {
-      return null;
-    }
-    return { contentType: type, bytes: res.body };
+    if (!avatarPath) return null;
+    return this.#fetchAvatarBytes(avatarPath);
   }
 
   async dispatchRpc(op, payload = {}) {

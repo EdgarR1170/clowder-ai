@@ -554,7 +554,7 @@ input {
 
 .cat-pill {
   min-height: 38px;
-  padding: 0 12px;
+  padding: 0 12px 0 8px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -562,6 +562,28 @@ input {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cat-pill-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: inline-grid;
+  place-items: center;
+  background: var(--bg-sunken);
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.cat-pill-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .cat-pill.active {
@@ -574,12 +596,52 @@ input {
   width: 100%;
   min-height: 84px;
   max-height: 132px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   padding: 10px 12px;
   font-size: 16px;
   resize: none;
+}
+
+html[data-remote-rot="cw"],
+html[data-remote-rot="ccw"] {
+  overflow: hidden !important;
+  background: #141413 !important;
+}
+
+html[data-remote-rot="cw"] body,
+html[data-remote-rot="ccw"] body {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  margin: 0 !important;
+  width: var(--remote-vw, 412px) !important;
+  height: var(--remote-vh, 844px) !important;
+  transform-origin: 0 0 !important;
+  transform: var(--remote-transform, none) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+
+html[data-remote-rot="cw"] .remote-shell,
+html[data-remote-rot="ccw"] .remote-shell {
+  min-height: var(--remote-vh, 844px) !important;
+  max-width: none !important;
+}
+
+html[data-remote-dragging="1"],
+html[data-remote-dragging="1"] * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.btn-compact.active-rot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fffbf6;
 }
 
 .composer-textarea:focus {

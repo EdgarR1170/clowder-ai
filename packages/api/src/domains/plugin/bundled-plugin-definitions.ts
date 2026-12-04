@@ -16,6 +16,8 @@ export const BUNDLED_PLUGIN_DEFINITIONS = [
       'README.md',
       'README.en.md',
       'console/pdl.yaml',
+      'console/components/uu-remote.css',
+      'console/components/uu-remote.js',
       'console/i18n/zh.yaml',
       'console/i18n/en.yaml',
       'runtime/index.js',
