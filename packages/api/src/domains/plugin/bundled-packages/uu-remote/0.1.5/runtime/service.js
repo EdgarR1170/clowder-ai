@@ -206,6 +206,39 @@ export class RemoteWorkspaceService {
     };
   }
 
+  /** Small edge-trigger snapshot for the outbound notifier; never loads chat bodies. */
+  async snapshotForPush() {
+    const cats = await this.#loadCats();
+    const threadsRes = await this.upstream.json('GET', '/api/threads?limit=40').catch(() => ({ threads: [] }));
+    const rawThreads = Array.isArray(threadsRes?.threads) ? threadsRes.threads : [];
+    const threadTitles = new Map();
+    for (const thread of rawThreads) {
+      if (thread?.id) threadTitles.set(thread.id, String(thread.title ?? '').trim() || '未命名对话');
+    }
+    const [decisions, execRes] = await Promise.all([
+      listPendingDecisions(this.upstream, cats.names, threadTitles).catch(() => []),
+      this.upstream.json('GET', '/api/executions/active?scope=all').catch(() => ({ executions: [] })),
+    ]);
+    const rawExecs = Array.isArray(execRes?.executions) ? execRes.executions : [];
+    return {
+      decisions: decisions.map((decision) => ({
+        id: decision.id,
+        catId: decision.catId ?? null,
+        catName: decision.catName ?? decision.catId ?? '猫猫',
+        threadId: decision.threadId ?? null,
+        threadTitle: decision.threadTitle ?? (decision.threadId ? threadTitles.get(decision.threadId) : null) ?? null,
+        summary: decision.summary ?? '需要你的确认',
+      })),
+      activeExecutions: rawExecs.map((execution) => ({
+        executionId: String(execution.executionId ?? execution.id ?? ''),
+        threadId: String(execution.threadId ?? ''),
+        threadTitle: threadTitles.get(execution.threadId) ?? '当前对话',
+        catId: String(execution.catId ?? ''),
+        catName: cats.names.get(execution.catId) ?? String(execution.catId ?? '猫猫'),
+      })),
+    };
+  }
+
   async dashboard(input = {}) {
     const cfg = await readValidatedConfig(this.host.config, this.listenPortOverride);
     const cats = await this.#loadCats();

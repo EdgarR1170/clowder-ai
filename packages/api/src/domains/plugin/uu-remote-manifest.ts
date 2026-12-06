@@ -2,13 +2,14 @@ import { validateManifest } from '@clowder-ai/plugin-contract';
 
 const rawManifest = {
   pluginId: 'official.uu-remote',
-  version: '0.1.4',
+  version: '0.1.5',
   contractVersion: '0.4.0-candidate.0',
   name: 'UU 远程竖屏工作台',
   description: {
-    default: '复用 Clowder 原生猫猫会话的手机竖屏工作台：支持 90° 满屏旋转、内嵌随画面正立的竖屏中文拼音键盘与手指按住滑动。',
+    default:
+      '复用 Clowder 原生猫猫会话的手机竖屏工作台：支持 90° 满屏旋转、内嵌随画面正立的竖屏中文拼音键盘、手指按住滑动与单向手机推送。',
     translations: {
-      en: 'Native Clowder portrait workspace for NetEase UU Remote: 90° screen rotation, built-in upright DOM Chinese Pinyin keyboard, and finger press-drag scrolling.',
+      en: 'Native Clowder portrait workspace for NetEase UU Remote: 90° rotation, built-in upright Chinese Pinyin keyboard, finger scrolling, and outbound mobile notifications.',
     },
   },
   icon: {
@@ -55,6 +56,76 @@ const rawManifest = {
       kind: 'string',
       required: false,
       default: '继续推进,按推荐方案执行,跑测试并汇报,汇总当前进度,先暂停等我回电脑',
+    },
+    {
+      key: 'pushChannel',
+      label: '手机推送通道',
+      description: '当猫猫等你审批、@你或任务全部跑完时，向安卓手机发送提醒通知。',
+      kind: 'select',
+      required: false,
+      default: 'off',
+      options: [
+        { value: 'off', label: '关闭推送' },
+        { value: 'wxpusher', label: '个人微信 (WxPusher)' },
+        { value: 'ntfy', label: '开源原生通知 (ntfy · 支持一键拉起 UU)' },
+        { value: 'serverchan3', label: '国产厂商通道 (Server酱³ / Turbo)' },
+        { value: 'wecom', label: '企业微信机器人 / 微信插件' },
+      ],
+    },
+    {
+      key: 'pushTarget',
+      label: '推送目标标识（UID / Topic / 服务地址）',
+      description:
+        '按所选通道填写：WxPusher 填你的 UID（如 UID_xxx）；ntfy 填频道名或完整 https://ntfy.sh/频道名；Server酱与企微可留空。',
+      kind: 'string',
+      required: false,
+      default: '',
+    },
+    {
+      key: 'pushSecret',
+      label: '推送密钥（AppToken / SendKey / Webhook URL）',
+      description:
+        '加密存储：WxPusher 填 AT_xxx；Server酱³ 填 sctp...t...（或 SCT...）；企微填完整 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...；ntfy 公开频道可留空（私有频道填 tk_xxx Bearer Token）。',
+      kind: 'secret',
+      required: false,
+    },
+    {
+      key: 'pushEvents',
+      label: '推送触发范围',
+      description: '选择哪些状态变化需要发手机通知（内置自动去重，同一待办绝不重复打扰）。',
+      kind: 'select',
+      required: false,
+      default: 'decisions_and_done',
+      options: [
+        { value: 'decisions_only', label: '仅在需要我拍板时（待审批 / 提问 / @我）' },
+        { value: 'decisions_and_done', label: '需要我拍板 + 耗时任务全部跑完时（推荐）' },
+      ],
+    },
+    {
+      key: 'uuDeepLink',
+      label: '点击通知唤醒协议（URL Scheme）',
+      description: '在支持点击动作的通道（如 ntfy）中附带的一键唤醒链接，默认拉起手机端网易 UU 远程。',
+      kind: 'string',
+      required: false,
+      default: 'uuremote://',
+    },
+    {
+      key: 'pushTestOperation',
+      label: '推送连通性测试',
+      description: '保存上方推送配置后，点击立即向手机发送一条测试通知以确认通道畅通。',
+      kind: 'operation',
+      required: false,
+      actions: [
+        {
+          id: 'send-test-push',
+          label: '发送手机测试推送',
+          render: 'button',
+          resultRender: 'text',
+          action: {
+            method: 'uu-remote.test-push',
+          },
+        },
+      ],
     },
     {
       key: 'companionWindow',

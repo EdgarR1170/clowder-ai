@@ -4,7 +4,15 @@ import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.4/runtime/index.js';
+import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.5/runtime/index.js';
+import {
+  assertSafeExternalHttpsUrl,
+  buildDecisionPayload,
+  deliverPush,
+  PushMonitor,
+  readPushConfigFromValues,
+  sendTestPush,
+} from '../src/domains/plugin/bundled-packages/uu-remote/0.1.5/runtime/notifier.js';
 import { FilesystemVerifiedPluginPackageLocator } from '../src/domains/plugin/external-runtime/filesystem-package-locator.js';
 import { HostInventoryControlPlane } from '../src/domains/plugin/host-inventory/control-plane.js';
 import { MemoryPluginInventoryStore } from '../src/domains/plugin/host-inventory/stores.js';
@@ -254,6 +262,204 @@ function createMockUpstreamApi() {
   };
 }
 
+function jsonFetchSpy(response: unknown = { code: 0 }): {
+  fetchImpl: (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
+  calls: Array<{ url: string; init?: RequestInit }>;
+} {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  return {
+    calls,
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify(response), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  };
+}
+
+function pushHost(values: Record<string, string>): {
+  config: { get: (key: string) => Promise<string | undefined> };
+  secrets: { get: (key: string) => Promise<string | undefined> };
+  log: () => void;
+} {
+  const map = new Map(Object.entries(values));
+  return {
+    config: { get: async (key) => map.get(key) },
+    secrets: { get: async (key) => (key === 'pushSecret' ? map.get('pushSecret') : undefined) },
+    log: () => {},
+  };
+}
+
+test('official.uu-remote 0.1.5 delivers the four push channel payload contracts', async () => {
+  const payload = buildDecisionPayload([
+    {
+      id: 'decision-1',
+      catName: '布偶猫',
+      threadTitle: '远程工作台改造',
+      summary: '申请执行测试命令',
+    },
+  ]);
+
+  const wx = jsonFetchSpy({ code: 1000 });
+  await deliverPush(
+    readPushConfigFromValues(
+      {
+        pushChannel: 'wxpusher',
+        pushTarget: 'UID_one, UID_two',
+        pushEvents: 'decisions_and_done',
+      },
+      'AT_test',
+    ),
+    payload,
+    wx.fetchImpl,
+  );
+  assert.equal(wx.calls.length, 1);
+  assert.equal(wx.calls[0]?.url, 'https://wxpusher.zjiecode.com/api/send/message');
+  const wxBody = JSON.parse(String(wx.calls[0]?.init?.body));
+  assert.equal(wxBody.appToken, 'AT_test');
+  assert.deepEqual(wxBody.uids, ['UID_one', 'UID_two']);
+  assert.equal(wxBody.contentType, 3);
+  assert.match(wxBody.summary, /布偶猫/);
+  assert.match(wxBody.content, /远程工作台改造/);
+
+  const ntfy = jsonFetchSpy({});
+  await deliverPush(
+    readPushConfigFromValues({
+      pushChannel: 'ntfy',
+      pushTarget: 'https://ntfy.sh/clowder-test',
+      uuDeepLink: 'uuremote://',
+    }),
+    payload,
+    ntfy.fetchImpl,
+  );
+  assert.equal(ntfy.calls.length, 1);
+  assert.equal(ntfy.calls[0]?.url, 'https://ntfy.sh/');
+  const ntfyHeaders = new Headers(ntfy.calls[0]?.init?.headers);
+  for (const [key, value] of ntfyHeaders.entries()) {
+    assert.match(key, /^[\x00-\x7f]+$/);
+    assert.match(value, /^[\x00-\x7f]+$/);
+  }
+  const ntfyBody = JSON.parse(String(ntfy.calls[0]?.init?.body));
+  assert.equal(ntfyBody.topic, 'clowder-test');
+  assert.match(ntfyBody.title, /布偶猫/);
+  assert.equal(ntfyBody.click, 'uuremote://');
+  assert.equal(ntfyBody.actions[0].url, 'uuremote://');
+  assert.match(ntfyBody.message, /远程工作台改造/);
+
+  const scTurbo = jsonFetchSpy({ code: 0 });
+  await deliverPush(
+    readPushConfigFromValues({ pushChannel: 'serverchan3' }, 'sctp12345tAbCd'),
+    payload,
+    scTurbo.fetchImpl,
+  );
+  assert.equal(scTurbo.calls[0]?.url, 'https://12345.push.ft07.com/send/sctp12345tAbCd.send');
+  const scBody = JSON.parse(String(scTurbo.calls[0]?.init?.body));
+  assert.match(scBody.title, /布偶猫/);
+  assert.match(scBody.desp, /远程工作台改造/);
+
+  const scLegacy = jsonFetchSpy({ code: 0 });
+  await deliverPush(readPushConfigFromValues({ pushChannel: 'serverchan3' }, 'SCTlegacy'), payload, scLegacy.fetchImpl);
+  assert.equal(scLegacy.calls[0]?.url, 'https://sctapi.ftqq.com/SCTlegacy.send');
+
+  const wecom = jsonFetchSpy({ errcode: 0 });
+  await deliverPush(
+    readPushConfigFromValues({ pushChannel: 'wecom' }, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-key'),
+    payload,
+    wecom.fetchImpl,
+  );
+  assert.equal(wecom.calls[0]?.url, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-key');
+  const wecomBody = JSON.parse(String(wecom.calls[0]?.init?.body));
+  assert.equal(wecomBody.msgtype, 'markdown');
+  assert.match(wecomBody.markdown.content, /布偶猫/);
+});
+
+test('official.uu-remote rejects SSRF targets and non-WeCom domains before fetch', async () => {
+  const ntfy = readPushConfigFromValues({ pushChannel: 'ntfy', pushTarget: 'https://127.0.0.1:8080/test' });
+  const spy = jsonFetchSpy({});
+  await assert.rejects(() => deliverPush(ntfy, buildDecisionPayload([]), spy.fetchImpl), /内网|https/);
+  assert.equal(spy.calls.length, 0);
+
+  const insecure = readPushConfigFromValues({ pushChannel: 'ntfy', pushTarget: 'http://ntfy.sh/test' });
+  await assert.rejects(() => deliverPush(insecure, buildDecisionPayload([]), spy.fetchImpl), /https/);
+  assert.equal(spy.calls.length, 0);
+  assert.throws(() => assertSafeExternalHttpsUrl('https://169.254.169.254/latest'), /内网|本机/);
+
+  const wecom = readPushConfigFromValues({ pushChannel: 'wecom' }, 'https://evil.example/cgi-bin/webhook/send?key=x');
+  await assert.rejects(() => deliverPush(wecom, buildDecisionPayload([]), spy.fetchImpl), /qyapi/);
+  assert.equal(spy.calls.length, 0);
+});
+
+test('official.uu-remote push monitor: silent baseline, one edge notification, completion once', async () => {
+  const decisions = [{ id: 'old', catName: '布偶猫', threadTitle: '旧待办', summary: '旧事项' }];
+  let snapshot = { decisions, activeExecutions: [] };
+  let now = 1_700_000_000_000;
+  const host = pushHost({
+    pushChannel: 'ntfy',
+    pushTarget: 'https://ntfy.sh/clowder-test',
+    pushEvents: 'decisions_and_done',
+  });
+  const spy = jsonFetchSpy({});
+  const monitor = new PushMonitor({
+    host,
+    service: { snapshotForPush: async () => snapshot },
+    fetchImpl: spy.fetchImpl,
+    pollIntervalMs: 60_000,
+    now: () => now,
+  });
+  try {
+    await monitor.start();
+    assert.equal(spy.calls.length, 0, 'first snapshot is silent baseline');
+
+    snapshot = {
+      decisions: [...decisions, { id: 'new', catName: '缅因猫', threadTitle: '新待办', summary: '新事项' }],
+      activeExecutions: [],
+    };
+    await monitor.tick();
+    assert.equal(spy.calls.length, 1, 'new decision produces exactly one push');
+    const body = JSON.parse(String(spy.calls[0]?.init?.body));
+    assert.match(body.message, /新事项/);
+
+    await monitor.tick();
+    assert.equal(spy.calls.length, 1, 'unchanged decision is deduplicated');
+
+    snapshot = {
+      decisions: [],
+      activeExecutions: [{ catName: '布偶猫', threadTitle: '长任务' }],
+    };
+    await monitor.tick();
+    now += 11_000;
+    snapshot = { decisions: [], activeExecutions: [] };
+    await monitor.tick();
+    assert.equal(spy.calls.length, 2, 'completion notification fires once');
+    const doneBody = JSON.parse(String(spy.calls[1]?.init?.body));
+    assert.match(doneBody.title, /猫猫已完成任务/);
+
+    await monitor.tick();
+    assert.equal(spy.calls.length, 2, 'completion notification is not repeated');
+  } finally {
+    monitor.stop();
+  }
+});
+
+test('official.uu-remote test-push action sends a test notification and reports the channel', async () => {
+  const spy = jsonFetchSpy({});
+  const host = pushHost({
+    pushChannel: 'ntfy',
+    pushTarget: 'https://ntfy.sh/clowder-test',
+  });
+  const message = await sendTestPush(host, spy.fetchImpl);
+  assert.match(message, /测试推送已发送至 ntfy/);
+  assert.equal(spy.calls.length, 1);
+
+  const plugin = createUuRemotePlugin({ fetchImpl: spy.fetchImpl }).create();
+  const result = await plugin.settings(host).actions['uu-remote.test-push']();
+  assert.equal(result.render, 'text');
+  assert.match(result.data.text, /测试推送已发送至 ntfy/);
+  assert.equal(spy.calls.length, 2);
+});
+
 test('official.uu-remote installs from bundled archive and exposes valid PDL console + README', async () => {
   const entry = OFFICIAL_PLUGIN_CATALOG.find((item) => item.pluginId === 'official.uu-remote');
   assert.ok(entry, 'official.uu-remote is registered in OFFICIAL_PLUGIN_CATALOG');
@@ -278,7 +484,7 @@ test('official.uu-remote installs from bundled archive and exposes valid PDL con
   });
 
   const consoleData = await assets.readConsole('official.uu-remote');
-  assert.equal(entry.version, '0.1.4');
+  assert.equal(entry.version, '0.1.5');
   assert.equal(consoleData.pdl?.ns, 'uuRemote');
   assert.ok(consoleData.pdl?.views?.['uuRemote.panel']);
   assert.equal(consoleData.components?.css.length, 1);

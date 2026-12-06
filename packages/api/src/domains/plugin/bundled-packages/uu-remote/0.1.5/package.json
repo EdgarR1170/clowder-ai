@@ -1,6 +1,6 @@
 {
   "name": "@clowder-ai/uu-remote",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": false,
   "type": "module",
   "description": "Portrait mobile inspection, touch-safe approval, and top-anchored composer workspace for NetEase UU Remote streaming.",

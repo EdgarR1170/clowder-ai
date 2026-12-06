@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { buildPdlPanelHtml } from './html.js';
+import { PushMonitor, sendTestPush } from './notifier.js';
 import { LoopbackRemoteServer } from './server.js';
 import { DEFAULT_REMOTE_PORT, RemoteWorkspaceService, readValidatedConfig } from './service.js';
 import { WindowsTouchKeyboardController } from './touch-keyboard.js';
@@ -23,6 +24,12 @@ export function createUuRemotePlugin(options = {}) {
   return {
     create() {
       let activeServer = null;
+      let pushMonitor = null;
+
+      const testPushAction = async (host) => ({
+        render: 'text',
+        data: { text: await sendTestPush(host, options.fetchImpl) },
+      });
 
       const checkConfig = async (host) => {
         const cfg = await readValidatedConfig(host.config, options.listenPort);
@@ -81,6 +88,7 @@ export function createUuRemotePlugin(options = {}) {
               'uu-remote.check': () => checkConfig(host),
               'uu-remote.status': () => statusText(host),
               'uu-remote.open-window': () => launchWindowAction(host),
+              'uu-remote.test-push': () => testPushAction(host),
             },
           };
         },
@@ -132,7 +140,16 @@ export function createUuRemotePlugin(options = {}) {
 
           try {
             await bootListener();
+            pushMonitor = new PushMonitor({
+              host,
+              service,
+              fetchImpl: options.fetchImpl,
+              pollIntervalMs: options.pollIntervalMs,
+              now: options.now,
+            });
+            await pushMonitor.start();
           } catch (error) {
+            pushMonitor?.stop();
             touchKeyboard.close?.();
             upstream.close();
             if (activeServer === server) activeServer = null;
@@ -144,6 +161,7 @@ export function createUuRemotePlugin(options = {}) {
               'uu-remote.check': () => checkConfig(host),
               'uu-remote.status': () => statusText(host),
               'uu-remote.open-window': () => launchWindowAction(host),
+              'uu-remote.test-push': () => testPushAction(host),
               'uu-remote.panel': async (input, _native, context) => {
                 if (context?.kind !== 'owner-http-request' || context.pluginInstanceId !== host.pluginInstanceId) {
                   throw new Error('请从 Clowder 左侧栏「UU 远程竖屏」入口访问');
@@ -191,12 +209,16 @@ export function createUuRemotePlugin(options = {}) {
             async configRefresh() {
               const cfg = await readValidatedConfig(host.config, options.listenPort);
               if (!cfg.ok) throw new Error(cfg.error);
+              await pushMonitor?.reload().catch((error) => {
+                host.log('warn', 'uu-remote push config reload failed', { error: String(error?.message ?? error) });
+              });
               const current = server.status();
               if (current.state === 'running' && current.port === cfg.port) return;
               await server.start(cfg.port);
             },
 
             async stop() {
+              pushMonitor?.stop();
               try {
                 await server.stop();
               } finally {

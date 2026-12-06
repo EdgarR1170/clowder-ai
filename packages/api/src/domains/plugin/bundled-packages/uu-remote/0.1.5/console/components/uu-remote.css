@@ -33,7 +33,10 @@
   -webkit-backdrop-filter: blur(10px);
   cursor: pointer;
   user-select: none;
-  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition:
+    transform 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 .uu-remote-pill:hover {
@@ -252,7 +255,9 @@ html[data-uu-rot="upright"] body {
   transform-origin: 50% 0 !important;
   transform: translateX(-50%) scale(var(--uu-scale, 1)) !important;
   overflow: hidden !important;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 24px 64px rgba(0, 0, 0, 0.65) !important;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 24px 64px rgba(0, 0, 0, 0.65) !important;
 }
 
 /* Synchronize Top-Layer [popover] hosts (#scrim & .pop-host) to rotated stage */
@@ -447,7 +452,9 @@ html[data-uu-mobile="1"][data-uu-kbd-lift="1"] :is(.composer-wrap, [data-key="co
   padding: 4px !important;
   border-radius: 16px !important;
   background: var(--bg-raised, var(--shell-paper, #222226)) !important;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), 0 0 0 1.5px #d97757 !important;
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.5),
+    0 0 0 1.5px #d97757 !important;
 }
 
 html[data-uu-mobile="1"][data-uu-kbd-lift="1"] .pop-host[data-pop="chat.pop"] > * {
@@ -601,7 +608,9 @@ html[data-uu-mobile="1"][data-uu-ime-open="1"] .uu-ime-dock {
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: background-color 60ms ease, transform 60ms ease;
+  transition:
+    background-color 60ms ease,
+    transform 60ms ease;
 }
 
 .uu-ime-key[data-fn="1"] {
