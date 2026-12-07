@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.5/runtime/index.js';
+import { createUuRemotePlugin } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.6/runtime/index.js';
 import {
   assertSafeExternalHttpsUrl,
   buildDecisionPayload,
@@ -12,7 +12,8 @@ import {
   PushMonitor,
   readPushConfigFromValues,
   sendTestPush,
-} from '../src/domains/plugin/bundled-packages/uu-remote/0.1.5/runtime/notifier.js';
+} from '../src/domains/plugin/bundled-packages/uu-remote/0.1.6/runtime/notifier.js';
+import { sanitizeSystemImeTokens } from '../src/domains/plugin/bundled-packages/uu-remote/0.1.6/runtime/system-ime.js';
 import { FilesystemVerifiedPluginPackageLocator } from '../src/domains/plugin/external-runtime/filesystem-package-locator.js';
 import { HostInventoryControlPlane } from '../src/domains/plugin/host-inventory/control-plane.js';
 import { MemoryPluginInventoryStore } from '../src/domains/plugin/host-inventory/stores.js';
@@ -292,7 +293,7 @@ function pushHost(values: Record<string, string>): {
   };
 }
 
-test('official.uu-remote 0.1.5 delivers the four push channel payload contracts', async () => {
+test('official.uu-remote 0.1.6 delivers the four push channel payload contracts', async () => {
   const payload = buildDecisionPayload([
     {
       id: 'decision-1',
@@ -484,7 +485,7 @@ test('official.uu-remote installs from bundled archive and exposes valid PDL con
   });
 
   const consoleData = await assets.readConsole('official.uu-remote');
-  assert.equal(entry.version, '0.1.5');
+  assert.equal(entry.version, '0.1.6');
   assert.equal(consoleData.pdl?.ns, 'uuRemote');
   assert.ok(consoleData.pdl?.views?.['uuRemote.panel']);
   assert.equal(consoleData.components?.css.length, 1);
@@ -504,8 +505,10 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
   const upstreamBase = await upstreamMock.listen();
   const spawnedWindows: Array<{ url: string; width: number; height: number }> = [];
   const kbdActions: string[] = [];
+  const systemImeTokens: string[][] = [];
   let kbdClosed = false;
   let kbdVisible = false;
+  let systemImeClosed = false;
 
   const configValues = new Map<string, unknown>([
     ['holdToApproveMs', 600],
@@ -535,6 +538,15 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
       },
       close() {
         kbdClosed = true;
+      },
+    },
+    systemIme: {
+      async send(tokens: string[]) {
+        systemImeTokens.push(tokens);
+        return { ok: true, supported: true, sent: true };
+      },
+      close() {
+        systemImeClosed = true;
       },
     },
   }).create();
@@ -660,6 +672,13 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
     assert.equal(kbdHidden.visible, false);
     assert.deepEqual(kbdActions, ['show', 'hide']);
 
+    const imeSent = await callRpc('system-ime', {
+      tokens: ['n', 'i', 'h', 'a', 'o', 'space', 'win', 'alt+f4'],
+    });
+    assert.equal(imeSent.ok, true);
+    assert.deepEqual(systemImeTokens, [['n', 'i', 'h', 'a', 'o', 'space']]);
+    assert.deepEqual(sanitizeSystemImeTokens(['a', 'win', 'alt+f4', 'space']), ['a', 'space']);
+
     // 8. Embedded PDL Console frame webhook (activity + panel + panel/rpc)
     const ownerCtx = {
       kind: 'owner-http-request',
@@ -689,6 +708,7 @@ test('official.uu-remote serves loopback /remote with CSRF guard, approvals, rou
   } finally {
     await activation.stop({ reason: 'test-cleanup' });
     assert.equal(kbdClosed, true, 'touchKeyboard worker must be closed on plugin stop');
+    assert.equal(systemImeClosed, true, 'systemIme worker must be closed on plugin stop');
     await upstreamMock.close();
   }
 });
