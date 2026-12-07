@@ -33,6 +33,7 @@ export function MobilePwaBridge() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [decisions, setDecisions] = useState<DecisionItem[]>([]);
   const [open, setOpen] = useState(false);
+  const [engineReady, setEngineReady] = useState(false);
 
   useEffect(() => {
     const media = window.matchMedia('(max-width: 768px)');
@@ -40,6 +41,18 @@ export function MobilePwaBridge() {
     sync();
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    const app = document.querySelector('#app');
+    if (!app) return;
+    const sync = () => {
+      if (app.childElementCount > 0) setEngineReady(true);
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(app, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
@@ -138,6 +151,12 @@ export function MobilePwaBridge() {
           font-weight: 600; position: relative;
         }
         .mobile-pwa-dock button[data-active="1"] { background: rgba(217,119,87,.25); color: #ffd8ca; }
+        .mobile-pwa-loading {
+          pointer-events: none; position: absolute; top: 18px; left: 50%;
+          transform: translateX(-50%); padding: 7px 12px; border-radius: 999px;
+          background: rgba(255,251,246,.94); border: 1px solid #e5dfd5;
+          color: #5f5d57; font-size: 12px; white-space: nowrap;
+        }
         .mobile-pwa-badge {
           display: inline-flex; align-items: center; justify-content: center;
           min-width: 18px; height: 18px; padding: 0 5px; margin-left: 5px;
@@ -159,6 +178,7 @@ export function MobilePwaBridge() {
         .mobile-pwa-decisions p { margin: 7px 0; font-size: 14px; line-height: 1.45; }
         .mobile-pwa-decisions a { color: #8f4730; font-size: 13px; font-weight: 600; }
       `}</style>
+      {!engineReady ? <div className="mobile-pwa-loading">正在加载猫猫主界面…</div> : null}
       {open ? (
         <section className="mobile-pwa-sheet" aria-label="猫猫球待办">
           <header className="mobile-pwa-sheet-head">

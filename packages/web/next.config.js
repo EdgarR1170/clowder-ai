@@ -111,6 +111,12 @@ const nextConfig = {
         source: '/api/:path*',
         destination: `${apiBaseUrl}/api/:path*`,
       },
+      // Next normalizes a trailing slash on `/socket.io/` to `/socket.io` before
+      // the rewrite, so the pathless form needs its own exact destination.
+      {
+        source: '/socket.io',
+        destination: `${apiBaseUrl}/socket.io/`,
+      },
       {
         source: '/socket.io/:path*',
         destination: `${apiBaseUrl}/socket.io/:path*`,

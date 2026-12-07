@@ -54,24 +54,36 @@ async function startChat(port: ChatPort): Promise<void> {
     await new Promise<void>((resolve) =>
       document.addEventListener('DOMContentLoaded', () => resolve(), { once: true }),
     );
-  for (const path of styles) {
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = ofBuild(`/pdl/${path}`);
-    await new Promise<void>((resolve, reject) => {
-      link.onload = () => resolve();
-      link.onerror = () => reject(new Error(`Failed to load ${path}`));
-      document.head.append(link);
-    });
-  }
-  for (const path of scriptSources) {
-    await new Promise<void>((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = ofBuild(path);
-      script.onload = () => resolve();
-      script.onerror = () => reject(new Error(`Failed to load ${path}`));
-      document.body.append(script);
-    });
-  }
+  // A mobile tunnel pays a round-trip for every request. These styles are
+  // order-independent, so fetch them together instead of serially.
+  await Promise.all(
+    styles.map(
+      (path) =>
+        new Promise<void>((resolve, reject) => {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = ofBuild(`/pdl/${path}`);
+          link.onload = () => resolve();
+          link.onerror = () => reject(new Error(`Failed to load ${path}`));
+          document.head.append(link);
+        }),
+    ),
+  );
+  // Classic scripts with async=false execute in insertion order even though the
+  // network requests overlap. That keeps the engine's dependency order while
+  // removing the serial round-trip waterfall on a high-latency phone tunnel.
+  await Promise.all(
+    scriptSources.map(
+      (path) =>
+        new Promise<void>((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = ofBuild(path);
+          script.async = false;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error(`Failed to load ${path}`));
+          document.body.append(script);
+        }),
+    ),
+  );
   await window.clowderChat.start(port, chatModels);
 }
