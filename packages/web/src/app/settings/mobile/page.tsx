@@ -1,0 +1,332 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { apiFetch } from '@/utils/api-client';
+
+interface PushConfig {
+  channel?: string;
+  ntfyServerUrl?: string;
+  ntfyTopic?: string;
+  ntfyToken?: string;
+  wxpusherAppToken?: string;
+  wxpusherUid?: string;
+  serverchanSendKey?: string;
+  wecomWebhookKey?: string;
+  wecomWebhookUrl?: string;
+  publicOrigin?: string;
+  suppressWhenActive?: boolean;
+}
+
+interface DeviceRow {
+  deviceId: string;
+  deviceLabel: string;
+  pairedAt: string;
+}
+
+interface SessionInfo {
+  csrfToken?: string;
+  isLocalOwner?: boolean;
+}
+
+async function sessionToken(): Promise<string> {
+  const response = await apiFetch('/api/session');
+  const body = (await response.json()) as SessionInfo;
+  if (!body.isLocalOwner) throw new Error('只有电脑本机 Owner 可以管理手机连接');
+  if (!body.csrfToken) throw new Error('会话缺少 CSRF token');
+  return body.csrfToken;
+}
+
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: this single local-owner settings surface keeps pairing, device revocation and push config in one auditable place.
+export default function MobileSettingsPage() {
+  const [csrf, setCsrf] = useState('');
+  const [pairUrl, setPairUrl] = useState('');
+  const [qrSvg, setQrSvg] = useState('');
+  const [expiresAt, setExpiresAt] = useState('');
+  const [devices, setDevices] = useState<DeviceRow[]>([]);
+  const [config, setConfig] = useState<PushConfig | null>(null);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const token = await sessionToken();
+    setCsrf(token);
+    const [deviceResponse, configResponse] = await Promise.all([
+      apiFetch('/api/mobile-pairing/devices'),
+      apiFetch('/api/mobile-push/config'),
+    ]);
+    if (deviceResponse.ok) setDevices(((await deviceResponse.json()) as { devices?: DeviceRow[] }).devices ?? []);
+    if (configResponse.ok) setConfig(((await configResponse.json()) as { config?: PushConfig }).config ?? null);
+  }, []);
+
+  useEffect(() => {
+    void load().catch((error: unknown) => setMessage(error instanceof Error ? error.message : '加载失败'));
+  }, [load]);
+
+  async function generateOffer() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const response = await apiFetch('/api/mobile-pairing/offers', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+        body: JSON.stringify({ kind: 'mobile-pwa' }),
+      });
+      const body = (await response.json()) as {
+        pairUrl?: string;
+        expiresAt?: string;
+        qrSvg?: string;
+        error?: string;
+      };
+      if (!response.ok || !body.pairUrl) throw new Error(body.error ?? '生成配对二维码失败');
+      setPairUrl(body.pairUrl);
+      setQrSvg(body.qrSvg ?? '');
+      setExpiresAt(body.expiresAt ?? '');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '生成失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(deviceId: string) {
+    const response = await apiFetch(`/api/mobile-pairing/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify({}),
+    });
+    if (!response.ok) {
+      setMessage('吊销设备失败');
+      return;
+    }
+    setDevices((rows) => rows.filter((row) => row.deviceId !== deviceId));
+    setMessage('设备已吊销，已签发的会话 Cookie 立即失效。');
+  }
+
+  async function savePush() {
+    if (!config) return;
+    setBusy(true);
+    const response = await apiFetch('/api/mobile-push/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify(config),
+    });
+    const body = (await response.json()) as { config?: PushConfig; error?: string };
+    if (!response.ok) setMessage(body.error ?? '保存失败');
+    else {
+      setConfig(body.config ?? config);
+      setMessage('推送配置已保存。');
+    }
+    setBusy(false);
+  }
+
+  async function testPush() {
+    setBusy(true);
+    const response = await apiFetch('/api/mobile-push/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify({}),
+    });
+    const body = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    setMessage(body.ok ? '测试通知已发送到手机。' : (body.error ?? '测试推送失败'));
+    setBusy(false);
+  }
+
+  return (
+    <main style={{ minHeight: '100dvh', background: '#fffbf6', color: '#141413', padding: 24 }}>
+      <div style={{ maxWidth: 780, margin: '0 auto', display: 'grid', gap: 18 }}>
+        <header>
+          <h1 style={{ margin: 0, fontSize: 24 }}>手机端 PWA 连接</h1>
+          <p style={{ color: '#5f5d57', lineHeight: 1.6 }}>
+            用手机 Chrome 扫码配对后安装到主屏。配对会话只授予聊天、审批与猫猫球权限，不提供宿主机配置或插件安装权限。
+          </p>
+        </header>
+
+        <section style={{ border: '1px solid #e5dfd5', borderRadius: 14, padding: 16, background: '#fcf7f0' }}>
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>配对二维码</h2>
+          <button type="button" onClick={() => void generateOffer()} disabled={busy || !csrf} style={buttonStyle}>
+            生成配对二维码
+          </button>
+          {pairUrl ? (
+            <div style={{ marginTop: 14 }}>
+              {qrSvg ? (
+                <div
+                  role="img"
+                  aria-label="手机配对二维码"
+                  // biome-ignore lint/security/noDangerouslySetInnerHtml: QR SVG is generated locally by qrcode from the one-time URL.
+                  dangerouslySetInnerHTML={{ __html: qrSvg }}
+                  style={{ width: 240, height: 240, background: '#fff', padding: 8, borderRadius: 10 }}
+                />
+              ) : null}
+              <p style={{ wordBreak: 'break-all', fontSize: 13 }}>{pairUrl}</p>
+              <p style={{ color: '#8a857c', fontSize: 12 }}>有效期至：{expiresAt || '5 分钟'}</p>
+              <p style={{ color: '#8a857c', fontSize: 12 }}>二维码内容只在本次生成中返回；请立即用手机打开此链接。</p>
+            </div>
+          ) : null}
+        </section>
+
+        <section style={{ border: '1px solid #e5dfd5', borderRadius: 14, padding: 16, background: '#fcf7f0' }}>
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>已配对设备</h2>
+          {devices.length === 0 ? <p style={{ color: '#8a857c' }}>尚未配对手机。</p> : null}
+          {devices.map((device) => (
+            <div
+              key={device.deviceId}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '10px 0',
+                borderTop: '1px solid #e5dfd5',
+              }}
+            >
+              <div>
+                <strong>{device.deviceLabel}</strong>
+                <div style={{ color: '#8a857c', fontSize: 12 }}>{device.pairedAt}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void revoke(device.deviceId)}
+                style={{ ...buttonStyle, background: '#c64545' }}
+              >
+                吊销
+              </button>
+            </div>
+          ))}
+        </section>
+
+        <section style={{ border: '1px solid #e5dfd5', borderRadius: 14, padding: 16, background: '#fcf7f0' }}>
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>锁屏通知（ntfy / WxPusher / Server酱 / 企微）</h2>
+          {config ? (
+            <div style={{ display: 'grid', gap: 10 }}>
+              <label>
+                通道
+                <select
+                  value={config.channel ?? 'off'}
+                  onChange={(event) => setConfig({ ...config, channel: event.target.value })}
+                  style={inputStyle}
+                >
+                  <option value="off">关闭</option>
+                  <option value="ntfy">ntfy</option>
+                  <option value="wxpusher">WxPusher</option>
+                  <option value="serverchan3">Server酱³</option>
+                  <option value="wecom">企业微信</option>
+                </select>
+              </label>
+              <label>
+                ntfy 服务
+                <input
+                  value={config.ntfyServerUrl ?? ''}
+                  onChange={(event) => setConfig({ ...config, ntfyServerUrl: event.target.value })}
+                  style={inputStyle}
+                />
+              </label>
+              <label>
+                ntfy Topic
+                <input
+                  value={config.ntfyTopic ?? ''}
+                  onChange={(event) => setConfig({ ...config, ntfyTopic: event.target.value })}
+                  style={inputStyle}
+                />
+              </label>
+              <label>
+                ntfy Token（公开 Topic 可留空）
+                <input
+                  value={config.ntfyToken ?? ''}
+                  onChange={(event) => setConfig({ ...config, ntfyToken: event.target.value })}
+                  style={inputStyle}
+                />
+              </label>
+              {config.channel === 'wxpusher' ? (
+                <>
+                  <label>
+                    WxPusher AppToken
+                    <input
+                      value={config.wxpusherAppToken ?? ''}
+                      onChange={(event) => setConfig({ ...config, wxpusherAppToken: event.target.value })}
+                      style={inputStyle}
+                    />
+                  </label>
+                  <label>
+                    WxPusher UID
+                    <input
+                      value={config.wxpusherUid ?? ''}
+                      onChange={(event) => setConfig({ ...config, wxpusherUid: event.target.value })}
+                      style={inputStyle}
+                    />
+                  </label>
+                </>
+              ) : null}
+              {config.channel === 'serverchan3' ? (
+                <label>
+                  Server酱³ SendKey
+                  <input
+                    value={config.serverchanSendKey ?? ''}
+                    onChange={(event) => setConfig({ ...config, serverchanSendKey: event.target.value })}
+                    style={inputStyle}
+                  />
+                </label>
+              ) : null}
+              {config.channel === 'wecom' ? (
+                <label>
+                  企业微信 Webhook Key
+                  <input
+                    value={config.wecomWebhookKey ?? ''}
+                    onChange={(event) => setConfig({ ...config, wecomWebhookKey: event.target.value })}
+                    style={inputStyle}
+                  />
+                </label>
+              ) : null}
+              <label>
+                Clowder 公网 Origin（Tailscale HTTPS）
+                <input
+                  value={config.publicOrigin ?? ''}
+                  onChange={(event) => setConfig({ ...config, publicOrigin: event.target.value })}
+                  placeholder="https://pc.tailnet.ts.net"
+                  style={inputStyle}
+                />
+              </label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" onClick={() => void savePush()} disabled={busy} style={buttonStyle}>
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void testPush()}
+                  disabled={busy}
+                  style={{ ...buttonStyle, background: '#2f7d5b' }}
+                >
+                  发送测试通知
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+
+        {message ? <output style={{ color: '#8f4730', display: 'block' }}>{message}</output> : null}
+      </div>
+    </main>
+  );
+}
+
+const inputStyle = {
+  display: 'block',
+  width: '100%',
+  boxSizing: 'border-box',
+  marginTop: 6,
+  minHeight: 40,
+  padding: '8px 10px',
+  borderRadius: 8,
+  border: '1px solid #d8d1c6',
+  background: '#fff',
+  fontSize: 14,
+} as const;
+
+const buttonStyle = {
+  minHeight: 40,
+  padding: '8px 14px',
+  border: 0,
+  borderRadius: 8,
+  background: '#b05f45',
+  color: '#fff',
+  fontWeight: 700,
+  cursor: 'pointer',
+} as const;

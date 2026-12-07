@@ -77,6 +77,7 @@ import { resolveCatRuntimeAccount } from './config/cat-runtime-account.js';
 import { configEventBus } from './config/config-event-bus.js';
 import {
   createThreadDeepLinkUrl,
+  getMobilePublicOrigin,
   resolveFrontendBaseUrl,
   resolveFrontendCorsOrigins,
 } from './config/frontend-origin.js';
@@ -459,6 +460,12 @@ import { registerMessageReadDiagnostics } from './infrastructure/message-read-di
 import { runSchedulerReplyUserIdBackfill } from './infrastructure/scheduler/scheduler-reply-userid-backfill.js';
 import { securityHeadersPlugin } from './infrastructure/security-headers.js';
 import { sessionAuthPlugin, sessionRoute } from './infrastructure/session-auth.js';
+import { mobilePairingRoutes } from './routes/mobile-pairing.js';
+import { MobilePushConfigStore, mobilePushRoutes } from './services/mobile-push/mobile-push-routes.js';
+import {
+  MobilePushNotifier,
+  notificationForDecision,
+} from './services/mobile-push/mobile-push-notifier.js';
 import { startupMilestone } from './infrastructure/startup-diagnostics.js';
 import type { startEventLoopTripwire } from './infrastructure/telemetry/cpu/event-loop-tripwire.js';
 import { initializeWithEventLoopTripwire } from './infrastructure/telemetry/cpu/event-loop-tripwire-startup.js';
@@ -748,6 +755,17 @@ async function initializeApi(
   await app.register(fastifyCookie);
   await app.register(sessionAuthPlugin);
   await app.register(sessionRoute, { ownerUserId: privateUserId });
+  await app.register(mobilePairingRoutes, {
+    ownerUserId: privateUserId,
+    onRevoked: (sessionIds) => socketManager?.disconnectSessionIds(sessionIds),
+  });
+  const mobilePushStore = new MobilePushConfigStore();
+  const mobilePushNotifier = new MobilePushNotifier();
+  await app.register(mobilePushRoutes, {
+    ownerUserId: privateUserId,
+    store: mobilePushStore,
+    notifier: mobilePushNotifier,
+  });
   registerMemberSaveDiagnostics(app, runtimeDeploymentRevision ?? undefined);
   registerConnectionDiagnostics(app);
 
@@ -2100,7 +2118,27 @@ async function initializeApi(
   const dynamicTaskStore = new DynamicTaskStore(schedulerDb);
   const { ScheduleMutationProposalStore } = await import('./infrastructure/scheduler/ScheduleMutationProposalStore.js');
   const scheduleMutationProposalStore = new ScheduleMutationProposalStore(schedulerDb);
-  const approvalIngress = new ApprovalIngress({ messageStore, socketManager });
+  const approvalIngress = new ApprovalIngress({
+    messageStore,
+    socketManager,
+    notifyApproval: (event) => {
+      const config = mobilePushStore.get(event.ownerUserId);
+      if (config.channel === 'off') return;
+      const publicOrigin = config.publicOrigin || getMobilePublicOrigin() || '';
+      void mobilePushNotifier
+        .send(
+          { ...config, publicOrigin },
+          notificationForDecision({
+            catName: event.catId,
+            threadTitle: event.threadId,
+            threadId: event.threadId,
+            ...(event.messageId ? { messageId: event.messageId } : {}),
+            summary: event.summary,
+          }),
+        )
+        .catch(() => {});
+    },
+  });
   const personMemoryStore = redisClient ? new RedisPersonMemoryStore(redisClient) : null;
   const deferredPersonMemoryReceiptStore = redisClient
     ? new RedisDeferredPersonMemoryReceiptStore(redisClient)

@@ -11,6 +11,7 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
+  interactiveWidget: 'resizes-content',
   themeColor: META_THEME_COLOR,
 };
 
@@ -50,6 +51,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       data-cat-cafe-api-origin={runtimeApiOriginFromPort(process.env.API_SERVER_PORT)}
     >
       <body>
+        <script
+          id="cat-cafe-random-uuid-fallback"
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: synchronous pre-bootstrap compatibility shim; non-secure LAN previews lack crypto.randomUUID.
+          dangerouslySetInnerHTML={{
+            __html:
+              "(()=>{try{const c=globalThis.crypto;if(c&&typeof c.randomUUID!=='function'&&typeof c.getRandomValues==='function'){Object.defineProperty(c,'randomUUID',{configurable:true,value:function(){const b=c.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}});}}catch{}})();",
+          }}
+        />
         {pwaRetirementScript ? (
           <script
             id="cat-cafe-pwa-retirement"

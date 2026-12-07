@@ -66,14 +66,14 @@ describe('SocketManager shares the HTTP session principal', () => {
   it('does not promote a remote bootstrap session to the instance owner', { timeout: 5_000 }, async () => {
     const url = await start();
     const response = await app.inject({ method: 'GET', url: '/api/session', remoteAddress: '203.0.113.10' });
-    assert.equal(response.json().userId, 'default-user');
+    assert.equal(response.json().userId, 'unpaired-user');
     const client = await connect(url, response.headers['set-cookie'].split(';')[0], { userId: 'acceptance-owner' });
     assert.deepEqual(await join(client, 'user:acceptance-owner'), {
       ok: false,
       room: 'user:acceptance-owner',
       error: 'forbidden_room',
     });
-    assert.deepEqual(await join(client, 'user:default-user'), { ok: true, room: 'user:default-user' });
+    assert.deepEqual(await join(client, 'user:unpaired-user'), { ok: true, room: 'user:unpaired-user' });
   });
 
   it('ignores forged auth metadata and an unrecognized session token', { timeout: 5_000 }, async () => {

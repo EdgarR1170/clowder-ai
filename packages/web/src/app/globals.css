@@ -331,3 +331,15 @@ body {
   overflow-x: auto;
   overflow-y: hidden;
 }
+
+/* Mobile PWA: Android Chrome keyboard resize + safe-area aware composer. */
+@media (max-width: 768px) {
+  .composer,
+  [data-key="composer"],
+  .composer-wrap {
+    padding-bottom: max(6px, env(safe-area-inset-bottom, 0px));
+  }
+  [data-mobile-pwa="1"] {
+    --mobile-pwa-dock-height: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+}

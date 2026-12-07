@@ -26,7 +26,7 @@ import type { StoredMessage } from '../../domains/cats/services/stores/ports/Mes
 import { isThreadMessageVisibleToViewer } from '../../domains/cats/services/stores/visibility.js';
 import type { AgentMessage } from '../../domains/cats/services/types.js';
 import { createModuleLogger } from '../logger.js';
-import { sessionUserIdForCookies } from '../session-auth.js';
+import { SESSION_COOKIE_NAME, sessionUserIdForCookies } from '../session-auth.js';
 import { BroadcastRateMonitor, type BroadcastRateMonitorOptions } from './BroadcastRateMonitor.js';
 import { ResponseStreamRecords } from './ResponseStreamRecords.js';
 import { ThreadSequencer } from './ThreadSequencer.js';
@@ -542,6 +542,16 @@ export class SocketManager {
   }
 
   /** F39: Emit to all sockets belonging to a specific user (multi-tab safe). */
+  /** Immediately close every socket whose cookie belongs to a revoked session. */
+  disconnectSessionIds(sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    const revoked = new Set(sessionIds);
+    for (const socket of this.io.sockets.sockets.values()) {
+      const cookies = fastifyCookie.parse(socket.handshake.headers.cookie ?? '');
+      if (revoked.has(cookies[SESSION_COOKIE_NAME] ?? '')) socket.disconnect(true);
+    }
+  }
+
   emitToUser(userId: string, event: string, data: unknown): void {
     this.io.to(`user:${userId}`).emit(event, data);
   }

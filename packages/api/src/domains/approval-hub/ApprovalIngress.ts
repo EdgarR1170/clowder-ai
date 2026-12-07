@@ -49,9 +49,19 @@ export interface ApprovalPublishDraft {
   createdAt: number;
 }
 
+export interface ApprovalNotificationEvent {
+  ownerUserId: string;
+  threadId: string;
+  messageId?: string;
+  catId: string;
+  summary: string;
+}
+
 export interface ApprovalIngressDeps {
   messageStore: ApprovalIngressMessageStore;
   socketManager: ApprovalIngressSocketManager;
+  /** Optional outbound-only notifier; failure here must never affect approval publication. */
+  notifyApproval?: (event: ApprovalNotificationEvent) => void;
 }
 
 export interface LegacyApprovalCardLookup {
@@ -205,6 +215,20 @@ export class ApprovalIngress {
     } catch (err) {
       console.error(
         `[ApprovalIngress] emitToUser failed for proposal=${draft.canonicalProposalId} feature=${draft.producerId}:`,
+        err,
+      );
+    }
+    try {
+      this.deps.notifyApproval?.({
+        ownerUserId: draft.ownerUserId,
+        threadId: draft.cardThreadId,
+        ...(stored?.id ? { messageId: stored.id } : {}),
+        catId: draft.requesterCatId,
+        summary: draft.cardContent,
+      });
+    } catch (err) {
+      console.error(
+        `[ApprovalIngress] notifyApproval failed for proposal=${draft.canonicalProposalId} feature=${draft.producerId}:`,
         err,
       );
     }

@@ -113,8 +113,8 @@ for (const sensitivity of ['private', 'restricted'])
 
 for (const { configuredOwner, issuedOwner } of [
   { configuredOwner: 'default-user', issuedOwner: 'unpaired-user' },
-  { configuredOwner: 'owner-a', issuedOwner: 'default-user' },
-  { configuredOwner: 'unpaired-user', issuedOwner: 'default-user' },
+  { configuredOwner: 'owner-a', issuedOwner: 'unpaired-user' },
+  { configuredOwner: 'unpaired-user', issuedOwner: 'unpaired-user' },
 ])
   test(`a remote-issued unpaired session cannot become owner (${configuredOwner})`, async (t) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'pr6742-unpaired-')));

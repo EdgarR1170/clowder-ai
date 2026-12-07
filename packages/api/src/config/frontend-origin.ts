@@ -61,6 +61,78 @@ function normalizeConfiguredOrigin(rawUrl: string): string | null {
   }
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+}
+
+function isTailscaleCgnatHost(hostname: string): boolean {
+  const octets = hostname.split('.').map((part) => Number(part));
+  return (
+    octets.length === 4 &&
+    octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) &&
+    octets[0] === 100 &&
+    octets[1] >= 64 &&
+    octets[1] <= 127
+  );
+}
+
+/**
+ * Mobile-origin admission is intentionally narrower than generic CORS:
+ * non-loopback origins must be HTTPS, or a Tailscale CGNAT host. Wildcards,
+ * paths, credentials and public plaintext HTTP are never accepted.
+ */
+function parseMobileOrigin(rawUrl: string): string | null {
+  const raw = rawUrl.trim();
+  if (!raw || raw === '*' || raw.includes('*')) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname) && !isTailscaleCgnatHost(parsed.hostname)) {
+    return null;
+  }
+  return parsed.origin;
+}
+
+export function resolveMobilePublicOrigin(env: NodeJS.ProcessEnv, logger?: WarnLoggerLike): string | null {
+  const raw = env.MOBILE_PUBLIC_ORIGIN?.trim();
+  if (!raw) return null;
+  const origin = parseMobileOrigin(raw);
+  if (!origin) {
+    logger?.warn({ mobilePublicOrigin: raw }, '[cors] Invalid or unsafe MOBILE_PUBLIC_ORIGIN ignored');
+    return null;
+  }
+  return origin;
+}
+
+export function resolveExtraFrontendOrigins(env: NodeJS.ProcessEnv, logger?: WarnLoggerLike): string[] {
+  const raw = env.EXTRA_FRONTEND_ORIGINS?.trim();
+  if (!raw) return [];
+  const origins: string[] = [];
+  for (const item of raw.split(',')) {
+    if (!item.trim()) continue;
+    const origin = parseMobileOrigin(item);
+    if (!origin) {
+      logger?.warn(
+        { extraFrontendOrigin: item.trim() },
+        '[cors] Invalid or unsafe EXTRA_FRONTEND_ORIGINS entry ignored',
+      );
+      continue;
+    }
+    origins.push(origin);
+  }
+  return [...new Set(origins)];
+}
+
+/** Public mobile origin used for pairing links and notification deep links. */
+export function getMobilePublicOrigin(env: NodeJS.ProcessEnv = process.env): string | null {
+  return resolveMobilePublicOrigin(env);
+}
+
 function parseFrontendPort(rawPort: string | undefined): number | null {
   const trimmed = rawPort?.trim();
   if (!trimmed) return null;
@@ -124,6 +196,10 @@ export function resolveFrontendCorsOrigins(env: NodeJS.ProcessEnv, logger?: Warn
     logger?.warn({ frontendPort: rawFrontendPort }, '[cors] Invalid FRONTEND_PORT, fallback to default origins');
   }
 
+  const mobileOrigin = resolveMobilePublicOrigin(env, logger);
+  if (mobileOrigin) origins.add(mobileOrigin);
+  for (const origin of resolveExtraFrontendOrigins(env, logger)) origins.add(origin);
+
   const result: (string | RegExp)[] = [...origins];
   // F156: Loopback is always safe — same machine, different from LAN.
   result.push(LOOPBACK_ORIGIN);
@@ -142,6 +218,10 @@ export function resolveFrontendCorsOrigins(env: NodeJS.ProcessEnv, logger?: Warn
  *
  * Ref: Socket.IO docs "Handling CORS" (2026-02-16), OpenClaw ClawJacked.
  */
+/** Plan/API name retained alongside the legacy internal spelling. */
+export const isAllowedFrontendOrigin = (origin: string, allowedOrigins: (string | RegExp)[]): boolean =>
+  isOriginAllowed(origin, allowedOrigins);
+
 export function isOriginAllowed(origin: string, allowedOrigins: (string | RegExp)[]): boolean {
   return allowedOrigins.some((allowed) => (allowed instanceof RegExp ? allowed.test(origin) : allowed === origin));
 }

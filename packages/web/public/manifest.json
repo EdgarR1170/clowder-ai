@@ -8,6 +8,30 @@
   "background_color": "#FDF8F3",
   "theme_color": "#E29578",
   "orientation": "portrait-primary",
+  "shortcuts": [
+    {
+      "name": "猫猫球",
+      "short_name": "猫猫球",
+      "url": "/?view=concierge",
+      "icons": [
+        {
+          "src": "/icons/icon-192x192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "对话",
+      "short_name": "对话",
+      "url": "/?view=threads",
+      "icons": [
+        {
+          "src": "/icons/icon-192x192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ],
   "icons": [
     {
       "src": "/icons/icon-192x192.png",

@@ -241,7 +241,7 @@ describe('F156 D-1: GET /api/session — session establishment', () => {
       for (const request of [{ remoteAddress: '192.168.1.50' }, { headers: { 'x-forwarded-for': '192.168.1.50' } }]) {
         const pair = await configuredApp.inject({ method: 'GET', url: '/api/session', ...request });
         assert.equal(pair.statusCode, 200);
-        assert.equal(pair.json().userId, 'default-user');
+        assert.equal(pair.json().userId, 'unpaired-user');
         const token = pair.headers['set-cookie'].match(/cat_cafe_session=([^;]+)/)?.[1];
         assert.ok(token);
 
@@ -254,7 +254,7 @@ describe('F156 D-1: GET /api/session — session establishment', () => {
             cookie: `cat_cafe_session=${token}`,
           },
         });
-        assert.equal(authenticated.json().sessionUserId, 'default-user');
+        assert.equal(authenticated.json().sessionUserId, 'unpaired-user');
       }
     } finally {
       await configuredApp.close();
