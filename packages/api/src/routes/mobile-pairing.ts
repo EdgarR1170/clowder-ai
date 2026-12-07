@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { getMobilePublicOrigin } from '../config/frontend-origin.js';
+import { getMobilePublicOrigin, normalizeMobileOrigin } from '../config/frontend-origin.js';
 import {
   SESSION_COOKIE_NAME,
   type SessionDeviceMeta,
@@ -128,7 +128,9 @@ export async function mobilePairingRoutes(app: FastifyInstance, options: MobileP
       createdAt: current,
     };
     offers.set(offer.offerId, offer);
-    const publicOrigin = options.publicOrigin ?? getMobilePublicOrigin();
+    const body = request.body as { publicOrigin?: unknown } | undefined;
+    const requestedOrigin = typeof body?.publicOrigin === 'string' ? normalizeMobileOrigin(body.publicOrigin) : null;
+    const publicOrigin = requestedOrigin ?? options.publicOrigin ?? getMobilePublicOrigin();
     const pairUrl = `${publicOrigin ?? ''}/pair#code=${encodeURIComponent(rawCode)}`;
     let qrSvg: string | null = null;
     try {

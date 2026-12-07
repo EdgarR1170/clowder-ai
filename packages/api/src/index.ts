@@ -460,16 +460,11 @@ import { registerMessageReadDiagnostics } from './infrastructure/message-read-di
 import { runSchedulerReplyUserIdBackfill } from './infrastructure/scheduler/scheduler-reply-userid-backfill.js';
 import { securityHeadersPlugin } from './infrastructure/security-headers.js';
 import { sessionAuthPlugin, sessionRoute } from './infrastructure/session-auth.js';
-import { mobilePairingRoutes } from './routes/mobile-pairing.js';
-import { MobilePushConfigStore, mobilePushRoutes } from './services/mobile-push/mobile-push-routes.js';
-import {
-  MobilePushNotifier,
-  notificationForDecision,
-} from './services/mobile-push/mobile-push-notifier.js';
 import { startupMilestone } from './infrastructure/startup-diagnostics.js';
 import type { startEventLoopTripwire } from './infrastructure/telemetry/cpu/event-loop-tripwire.js';
 import { initializeWithEventLoopTripwire } from './infrastructure/telemetry/cpu/event-loop-tripwire-startup.js';
 import { startProcessCpuCapture } from './infrastructure/telemetry/cpu/process-cpu-capture.js';
+import { unpairedGatekeeperPlugin } from './infrastructure/unpaired-gatekeeper.js';
 import { SocketManager } from './infrastructure/websocket/index.js';
 import { avatarsRoutes } from './routes/avatars.js';
 import {
@@ -616,6 +611,8 @@ import { marketplaceRoutes } from './routes/marketplace.js';
 import { mediaRoutes } from './routes/media-routes.js';
 import { registerMemberMcpRoutes, resolveMemberToolFamiliesForCat } from './routes/member-mcp.js';
 import { resolveMessageStickerDirectories } from './routes/message-sticker-runtime-assets.js';
+import { mobilePairingRoutes } from './routes/mobile-pairing.js';
+import { mobileTunnelRoutes } from './routes/mobile-tunnel.js';
 import { registerPersonMemoryDecisionRoutes } from './routes/person-memory-decision-routes.js';
 import { personMemoryOwnerReadRoutes } from './routes/person-memory-owner-read.js';
 import { previewRoutes } from './routes/preview.js';
@@ -632,6 +629,8 @@ import { threadMemberSpeedRoutes } from './routes/thread-member-speed.js';
 import { threadMemberStrategyRoutes } from './routes/thread-member-strategy.js';
 import { registerWaitTerminationRoutes } from './routes/wait-termination-routes.js';
 import { ApiInstanceLease, type ApiInstanceLeaseInvalidation } from './services/ApiInstanceLease.js';
+import { MobilePushNotifier, notificationForDecision } from './services/mobile-push/mobile-push-notifier.js';
+import { MobilePushConfigStore, mobilePushRoutes } from './services/mobile-push/mobile-push-routes.js';
 import { resolveActiveProjectRoot } from './utils/active-project-root.js';
 import { createCliExecutionOwnerService } from './utils/cli-process-ownership.js';
 import { resolveMemoryRepoPaths } from './utils/memory-root.js';
@@ -754,11 +753,13 @@ async function initializeApi(
   // F156 D-1: Cookie parsing + session-based identity (replaces userId self-reporting)
   await app.register(fastifyCookie);
   await app.register(sessionAuthPlugin);
+  await app.register(unpairedGatekeeperPlugin);
   await app.register(sessionRoute, { ownerUserId: privateUserId });
   await app.register(mobilePairingRoutes, {
     ownerUserId: privateUserId,
     onRevoked: (sessionIds) => socketManager?.disconnectSessionIds(sessionIds),
   });
+  await app.register(mobileTunnelRoutes, { ownerUserId: privateUserId });
   const mobilePushStore = new MobilePushConfigStore();
   const mobilePushNotifier = new MobilePushNotifier();
   await app.register(mobilePushRoutes, {

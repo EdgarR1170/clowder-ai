@@ -98,6 +98,11 @@ function parseMobileOrigin(rawUrl: string): string | null {
   return parsed.origin;
 }
 
+/** Validate an owner-supplied mobile origin with the same strict policy as env config. */
+export function normalizeMobileOrigin(rawUrl: string): string | null {
+  return parseMobileOrigin(rawUrl);
+}
+
 export function resolveMobilePublicOrigin(env: NodeJS.ProcessEnv, logger?: WarnLoggerLike): string | null {
   const raw = env.MOBILE_PUBLIC_ORIGIN?.trim();
   if (!raw) return null;

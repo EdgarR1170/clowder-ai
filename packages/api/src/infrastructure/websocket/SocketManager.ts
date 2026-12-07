@@ -25,8 +25,9 @@ import type {
 import type { StoredMessage } from '../../domains/cats/services/stores/ports/MessageStore.js';
 import { isThreadMessageVisibleToViewer } from '../../domains/cats/services/stores/visibility.js';
 import type { AgentMessage } from '../../domains/cats/services/types.js';
+import { isDirectLoopbackIncomingMessage } from '../../utils/loopback-request.js';
 import { createModuleLogger } from '../logger.js';
-import { SESSION_COOKIE_NAME, sessionUserIdForCookies } from '../session-auth.js';
+import { SESSION_COOKIE_NAME, sessionUserIdForCookies, UNPAIRED_USER_ID } from '../session-auth.js';
 import { BroadcastRateMonitor, type BroadcastRateMonitorOptions } from './BroadcastRateMonitor.js';
 import { ResponseStreamRecords } from './ResponseStreamRecords.js';
 import { ThreadSequencer } from './ThreadSequencer.js';
@@ -155,6 +156,17 @@ export class SocketManager {
       // the real security boundary against cross-site WebSocket hijacking.
       // Ref: OpenClaw ClawJacked (2026-02), CVE-2026-25253.
       allowRequest: (req, callback) => {
+        // Public tunnels expose this upgrade endpoint to the internet. A
+        // browser session must be paired before any Socket.IO transport is
+        // established; loopback remains the trusted local owner path.
+        if (!isDirectLoopbackIncomingMessage(req)) {
+          const userId = sessionUserIdForCookies(fastifyCookie.parse(req.headers.cookie ?? ''));
+          if (!userId || userId === UNPAIRED_USER_ID) {
+            log.warn({ userId: userId ?? null }, 'WebSocket upgrade rejected: device pairing required');
+            callback('Device pairing required', false);
+            return;
+          }
+        }
         const origin = req.headers.origin;
         if (!origin) {
           // No Origin header = non-browser client (curl, MCP, etc.).

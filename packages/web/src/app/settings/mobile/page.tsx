@@ -28,6 +28,14 @@ interface SessionInfo {
   isLocalOwner?: boolean;
 }
 
+interface TunnelStatus {
+  gateEnabled?: boolean;
+  tailscaleInstalled?: boolean;
+  cloudflaredInstalled?: boolean;
+  detectedPublicUrl?: string | null;
+  configuredPublicOrigin?: string | null;
+}
+
 async function sessionToken(): Promise<string> {
   const response = await apiFetch('/api/session');
   const body = (await response.json()) as SessionInfo;
@@ -43,6 +51,8 @@ export default function MobileSettingsPage() {
   const [qrSvg, setQrSvg] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [devices, setDevices] = useState<DeviceRow[]>([]);
+  const [tunnel, setTunnel] = useState<TunnelStatus | null>(null);
+  const [pairOrigin, setPairOrigin] = useState('');
   const [config, setConfig] = useState<PushConfig | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -50,12 +60,19 @@ export default function MobileSettingsPage() {
   const load = useCallback(async () => {
     const token = await sessionToken();
     setCsrf(token);
-    const [deviceResponse, configResponse] = await Promise.all([
+    const [deviceResponse, configResponse, tunnelResponse] = await Promise.all([
       apiFetch('/api/mobile-pairing/devices'),
       apiFetch('/api/mobile-push/config'),
+      apiFetch('/api/mobile-tunnel/status'),
     ]);
     if (deviceResponse.ok) setDevices(((await deviceResponse.json()) as { devices?: DeviceRow[] }).devices ?? []);
     if (configResponse.ok) setConfig(((await configResponse.json()) as { config?: PushConfig }).config ?? null);
+    if (tunnelResponse.ok) {
+      const nextTunnel = (await tunnelResponse.json()) as TunnelStatus;
+      setTunnel(nextTunnel);
+      const detected = nextTunnel.detectedPublicUrl || nextTunnel.configuredPublicOrigin || '';
+      if (detected) setPairOrigin((current) => current || detected);
+    }
   }, []);
 
   useEffect(() => {
@@ -69,7 +86,10 @@ export default function MobileSettingsPage() {
       const response = await apiFetch('/api/mobile-pairing/offers', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-        body: JSON.stringify({ kind: 'mobile-pwa' }),
+        body: JSON.stringify({
+          kind: 'mobile-pwa',
+          ...(pairOrigin.trim() ? { publicOrigin: pairOrigin.trim() } : {}),
+        }),
       });
       const body = (await response.json()) as {
         pairUrl?: string;
@@ -140,6 +160,45 @@ export default function MobileSettingsPage() {
             用手机 Chrome 扫码配对后安装到主屏。配对会话只授予聊天、审批与猫猫球权限，不提供宿主机配置或插件安装权限。
           </p>
         </header>
+
+        <section style={{ border: '1px solid #e5dfd5', borderRadius: 14, padding: 16, background: '#fcf7f0' }}>
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>5G 公网接入 / 未配对门禁</h2>
+          <p style={{ margin: '6px 0', fontSize: 13, color: '#5f5d57' }}>
+            门禁状态：
+            <strong style={{ color: tunnel?.gateEnabled ? '#2f7d5b' : '#8a857c' }}>
+              {tunnel?.gateEnabled ? '已启用（非本机未配对请求返回 401）' : '检测中…'}
+            </strong>
+          </p>
+          <p style={{ margin: '6px 0', fontSize: 13, color: '#5f5d57' }}>
+            Tailscale：{tunnel?.tailscaleInstalled ? '已检测到' : '未检测到'}；Cloudflared：
+            {tunnel?.cloudflaredInstalled ? ' 已检测到' : ' 未检测到'}
+          </p>
+          <label style={{ display: 'block', marginTop: 10, fontSize: 13, fontWeight: 600 }}>
+            手机公网 HTTPS 地址（用于二维码与推送 Deep Link）
+            <input
+              value={pairOrigin}
+              onChange={(event) => setPairOrigin(event.target.value)}
+              placeholder="https://<pc>.<tailnet>.ts.net"
+              style={inputStyle}
+            />
+          </label>
+          <p style={{ margin: '6px 0 0', fontSize: 12, color: '#8a857c' }}>
+            检测到 Funnel 地址会自动填入；只接受 HTTPS 或 Tailscale CGNAT 地址。
+          </p>
+          <div
+            style={{ marginTop: 10, padding: 10, borderRadius: 8, background: '#fff', fontSize: 12, lineHeight: 1.7 }}
+          >
+            <div>Tailscale Funnel（公网 5G 可用）：</div>
+            <code style={{ display: 'block', overflowWrap: 'anywhere' }}>
+              tailscale funnel --bg {typeof window === 'undefined' ? '3013' : window.location.port || '3003'}
+            </code>
+            <div style={{ marginTop: 6 }}>Cloudflared（单端出站隧道）：</div>
+            <code style={{ display: 'block', overflowWrap: 'anywhere' }}>
+              cloudflared tunnel --url http://127.0.0.1:
+              {typeof window === 'undefined' ? '3013' : window.location.port || '3003'}
+            </code>
+          </div>
+        </section>
 
         <section style={{ border: '1px solid #e5dfd5', borderRadius: 14, padding: 16, background: '#fcf7f0' }}>
           <h2 style={{ marginTop: 0, fontSize: 17 }}>配对二维码</h2>

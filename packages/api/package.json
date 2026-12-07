@@ -66,7 +66,7 @@
     "test:memory-warmup": "node ./scripts/with-test-home.mjs --env CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT=1 node --import tsx --test --test-concurrency=1 --test-timeout=60000 test/memory/passage-warmup-progress.test.ts",
     "test:memory-query-input": "node ./scripts/with-test-home.mjs --env CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT=1 node ./scripts/run-isolated-redis-tests.mjs -- node --import tsx --import ./test/helpers/setup-cat-registry.js --test --test-concurrency=1 --test-timeout=60000 test/memory/query-embedding-input.test.ts",
     "test:plugin-shared-mcp": "node ./scripts/with-test-home.mjs --env CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT=1 node --import tsx --test --test-timeout=60000 test/plugin-shared-mcp-activation.test.js test/plugin-shared-mcp-http.test.js && node ./scripts/with-test-home.mjs --env F333_MUSIC_SHARED=1 --env CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT=1 node --import tsx --test --test-timeout=150000 test/f327-plugin-package-journey.test.ts",
-    "test:mobile-pwa": "node ./scripts/with-test-home.mjs --env CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT=1 node --import tsx --test test/frontend-origin.test.ts test/mobile-pairing.test.ts test/mobile-push-notifier.test.ts",
+    "test:mobile-pwa": "node ./scripts/with-test-home.mjs --env CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT=1 node --import tsx --test test/frontend-origin.test.ts test/mobile-pairing.test.ts test/mobile-push-notifier.test.ts test/unpaired-gatekeeper.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

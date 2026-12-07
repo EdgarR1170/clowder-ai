@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import type { FastifyRequest } from 'fastify';
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -69,6 +70,18 @@ function hasNonEmptyHeader(value: string | string[] | undefined): boolean {
  */
 export function isDirectLoopbackRequest(request: FastifyRequest): boolean {
   if (!isLoopbackAddress(request.ip)) return false;
+  return !PROXY_FORWARDING_HEADERS.some((h) => hasNonEmptyHeader(request.headers[h]));
+}
+
+/**
+ * Socket.IO handshakes expose a raw IncomingMessage, not a FastifyRequest.
+ * Keep the same peer/proxy-header policy as the HTTP loopback gate.
+ */
+export function isDirectLoopbackIncomingMessage(
+  request: Pick<IncomingMessage, 'socket' | 'headers'>,
+): boolean {
+  const address = request.socket.remoteAddress ?? '';
+  if (!isLoopbackAddress(address)) return false;
   return !PROXY_FORWARDING_HEADERS.some((h) => hasNonEmptyHeader(request.headers[h]));
 }
 
