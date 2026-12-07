@@ -39,10 +39,9 @@
         widthPreset: WIDTH_PRESETS.includes(Number(raw.widthPreset)) ? Number(raw.widthPreset) : 412,
         phrasesOpen: Boolean(raw.phrasesOpen),
         imeLang: raw.imeLang === 'en' ? 'en' : 'zh',
-        imeBackend: raw.imeBackend === 'local' ? 'local' : 'system',
       };
     } catch {
-      return { lastRot: 'cw', widthPreset: 412, phrasesOpen: false, imeLang: 'zh', imeBackend: 'system' };
+      return { lastRot: 'cw', widthPreset: 412, phrasesOpen: false, imeLang: 'zh' };
     }
   }
 
@@ -55,7 +54,6 @@
           widthPreset: state.widthPreset,
           phrasesOpen: state.phrasesOpen,
           imeLang: state.imeLang === 'num' ? 'zh' : state.imeLang,
-          imeBackend: state.imeBackend,
         }),
       );
     } catch {
@@ -101,12 +99,6 @@
     imeBuffer: '',
     imeDisplayPy: '',
     imeCandidates: [],
-    imeBackend: prefs.imeBackend,
-    systemImeSupported: prefs.imeBackend === 'system',
-    osComposing: false,
-    osCompText: '',
-    osEnglishWarn: false,
-    osEnglishRun: '',
   };
   if (state.rot !== 'off') state.lastRot = state.rot;
 
@@ -119,119 +111,39 @@
   let swallowClickUntil = 0;
   let bsHoldTimer = 0;
   let bsRepeatTimer = 0;
-  let systemImeQueue = [];
-  let systemImeInFlight = null;
-  let systemImeProbe = null;
-  let systemImeLastLetterAt = 0;
-  let sessionCsrfPromise = null;
+  let imeQuerySeq = 0;
+  let imeQueryPromise = null;
+  let smartImeCsrfPromise = null;
 
-  function apiBaseUrl() {
+  function smartImeApiBase() {
     if (location.port === '3003') return `${location.protocol}//${location.hostname}:3004`;
     return location.origin;
   }
 
-  async function getSessionCsrfToken() {
-    if (!sessionCsrfPromise) {
-      sessionCsrfPromise = fetch(`${apiBaseUrl()}/api/session`, { credentials: 'include' })
+  function smartImeCsrf() {
+    if (!smartImeCsrfPromise) {
+      smartImeCsrfPromise = fetch(`${smartImeApiBase()}/api/session`, { credentials: 'include' })
         .then((response) => (response.ok ? response.json() : null))
         .then((body) => (body && typeof body.csrfToken === 'string' ? body.csrfToken : ''))
         .catch(() => '');
     }
-    return sessionCsrfPromise;
+    return smartImeCsrfPromise;
   }
 
-  async function callSystemIme(tokens) {
-    const csrfToken = await getSessionCsrfToken();
-    const response = await fetch(`${apiBaseUrl()}/api/plugins/official.uu-remote/panel/rpc`, {
+  async function smartImeRpc(op, payload) {
+    const csrfToken = await smartImeCsrf();
+    const response = await fetch(`${smartImeApiBase()}/api/plugins/official.uu-remote/panel/rpc`, {
       method: 'POST',
       credentials: 'include',
       headers: {
         'content-type': 'application/json',
         ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}),
       },
-      body: JSON.stringify({ op: 'system-ime', payload: { tokens } }),
+      body: JSON.stringify({ op, payload }),
     });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.error) throw new Error(body.error || `系统输入法请求失败 (${response.status})`);
-    return body.result || { ok: false, supported: false, sent: false };
-  }
-
-  function fallbackToLocalIme() {
-    if (state.imeBackend !== 'local') {
-      state.imeBackend = 'local';
-      state.systemImeSupported = false;
-      savePrefs();
-      renderIme();
-    }
-  }
-
-  function flushSystemImeQueue() {
-    if (systemImeInFlight) return systemImeInFlight;
-    systemImeInFlight = (async () => {
-      while (systemImeQueue.length > 0) {
-        const batch = systemImeQueue.splice(0, 16);
-        try {
-          const result = await callSystemIme(batch);
-          if (!result || result.supported === false) {
-            fallbackToLocalIme();
-            break;
-          }
-        } catch {
-          fallbackToLocalIme();
-          break;
-        }
-      }
-    })().finally(() => {
-      systemImeInFlight = null;
-      if (systemImeQueue.length > 0 && state.imeBackend === 'system') void flushSystemImeQueue();
-    });
-    return systemImeInFlight;
-  }
-
-  function sendSystemTokens(tokens) {
-    if (!Array.isArray(tokens) || tokens.length === 0) return Promise.resolve();
-    if (state.imeBackend !== 'system') return Promise.resolve();
-    systemImeQueue.push(...tokens.slice(0, 16));
-    return flushSystemImeQueue();
-  }
-
-  function probeSystemIme() {
-    if (systemImeProbe) return systemImeProbe;
-    if (state.imeBackend !== 'system') return Promise.resolve(false);
-    systemImeProbe = callSystemIme([])
-      .then((result) => {
-        const supported = Boolean(result && result.supported);
-        state.systemImeSupported = supported;
-        if (!supported) fallbackToLocalIme();
-        return supported;
-      })
-      .catch(() => {
-        fallbackToLocalIme();
-        return false;
-      })
-      .finally(() => {
-        systemImeProbe = null;
-      });
-    return systemImeProbe;
-  }
-
-  function clearSystemCompositionState() {
-    state.osComposing = false;
-    state.osCompText = '';
-    state.osEnglishWarn = false;
-    state.osEnglishRun = '';
-  }
-
-  function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  async function commitSystemComposition() {
-    if (!state.osComposing) return;
-    await sendSystemTokens(['space']);
-    await sleep(60);
-    state.osComposing = false;
-    state.osCompText = '';
+    if (!response.ok || body.error) throw new Error(body.error || `输入法请求失败 (${response.status})`);
+    return body.result;
   }
 
   function isPluginEnabled() {
@@ -316,10 +228,6 @@
   }
 
   function deleteAtCaret() {
-    if (state.imeBackend === 'system' && state.imeLang === 'zh' && state.osComposing) {
-      void sendSystemTokens(['bs']);
-      return;
-    }
     if (state.imeBuffer.length > 0) {
       state.imeBuffer = state.imeBuffer.slice(0, -1);
       refreshImeQuery();
@@ -353,17 +261,39 @@
 
   function refreshImeQuery() {
     const engine = window.__CLOWDER_UU_IME__;
-    if (!state.imeBuffer || !engine || typeof engine.query !== 'function') {
-      state.imeDisplayPy = state.imeBuffer;
-      state.imeCandidates = state.imeBuffer ? [{ text: state.imeBuffer, consume: state.imeBuffer.length }] : [];
+    const input = state.imeBuffer;
+    if (!input || !engine || typeof engine.query !== 'function') {
+      state.imeDisplayPy = input;
+      state.imeCandidates = input ? [{ text: input, consume: input.length }] : [];
       return;
     }
-    const res = engine.query(state.imeBuffer);
-    state.imeDisplayPy = res.displayPinyin || state.imeBuffer;
+    const res = engine.query(input);
+    state.imeDisplayPy = res.displayPinyin || input;
     state.imeCandidates = res.candidates || [];
+
+    const seq = ++imeQuerySeq;
+    const pending = smartImeRpc('ime-query', { input })
+      .then((result) => {
+        if (seq !== imeQuerySeq || state.imeBuffer !== input || !state.imeOpen) return;
+        if (!result || !Array.isArray(result.candidates) || result.candidates.length === 0) return;
+        state.imeDisplayPy = result.displayPinyin || input;
+        state.imeCandidates = result.candidates;
+        renderIme();
+      })
+      .catch(() => {
+        /* keep the offline result when the local engine is unavailable */
+      })
+      .finally(() => {
+        if (imeQueryPromise === pending) imeQueryPromise = null;
+      });
+    imeQueryPromise = pending;
   }
 
   function pickCandidate(index) {
+    if (imeQueryPromise) {
+      void imeQueryPromise.finally(() => pickCandidate(index));
+      return;
+    }
     const cand = state.imeCandidates[index];
     if (!cand) {
       if (state.imeBuffer) {
@@ -377,6 +307,7 @@
     if (window.__CLOWDER_UU_IME__ && typeof window.__CLOWDER_UU_IME__.recordPick === 'function') {
       window.__CLOWDER_UU_IME__.recordPick(cand.text);
     }
+    void smartImeRpc('ime-pick', { text: cand.text }).catch(() => {});
     insertAtCaret(cand.text);
     const rawNoQuote = state.imeBuffer.replace(/'/g, '');
     const remaining = rawNoQuote.slice(cand.consume || rawNoQuote.length);
@@ -390,7 +321,6 @@
       const el = resolveTargetInput();
       if (el && document.activeElement !== el) el.focus();
     }
-    if (state.imeBackend === 'system') void probeSystemIme();
     if (!state.imeOpen) {
       state.imeOpen = true;
       syncAll();
@@ -401,7 +331,8 @@
 
   function closeImeKeyboard() {
     clearBackspaceTimers();
-    clearSystemCompositionState();
+    imeQuerySeq += 1;
+    imeQueryPromise = null;
     state.imeBuffer = '';
     state.imeDisplayPy = '';
     state.imeCandidates = [];
@@ -485,13 +416,6 @@
   }
 
   function sendNativeComposer() {
-    if (state.imeBackend === 'system' && state.imeLang === 'zh' && state.osComposing) {
-      void (async () => {
-        await commitSystemComposition();
-        sendNativeComposer();
-      })();
-      return;
-    }
     if (state.imeBuffer) {
       pickCandidate(0);
     }
@@ -515,57 +439,6 @@
   }
 
   function handleImeKeyAction(keyType, keyVal) {
-    const systemZh = state.imeBackend === 'system' && state.imeLang === 'zh';
-    if (systemZh) {
-      if (keyType === 'char' && /^[a-z]$/.test(keyVal)) {
-        systemImeLastLetterAt = Date.now();
-        state.imeBuffer = '';
-        void sendSystemTokens([keyVal]);
-        renderIme();
-        return;
-      }
-      if (keyType === 'sep') {
-        void sendSystemTokens(['quote']);
-        return;
-      }
-      if (keyType === 'shift') {
-        void sendSystemTokens(['shift']);
-        renderIme();
-        return;
-      }
-      if (keyType === 'space') {
-        if (state.osComposing) void sendSystemTokens(['space']);
-        else insertAtCaret(' ');
-        return;
-      }
-      if (keyType === 'bs') {
-        if (state.osComposing) void sendSystemTokens(['bs']);
-        else deleteAtCaret();
-        return;
-      }
-      if (keyType === 'at' || keyType === 'punct' || keyType === 'quick') {
-        void (async () => {
-          await commitSystemComposition();
-          insertAtCaret(keyType === 'at' ? '@' : keyVal);
-        })();
-        return;
-      }
-      if (keyType === 'newline') {
-        void (async () => {
-          await commitSystemComposition();
-          insertAtCaret('\n');
-        })();
-        return;
-      }
-      if (keyType === 'send') {
-        void (async () => {
-          await commitSystemComposition();
-          sendNativeComposer();
-        })();
-        return;
-      }
-    }
-
     if (keyType === 'char') {
       if (state.imeLang === 'zh' && /^[a-z]$/.test(keyVal)) {
         state.imeBuffer += keyVal;
@@ -682,39 +555,6 @@
   function renderIme() {
     if (!imeEl) return;
     let html = '<div class="uu-ime-top">';
-    if (state.imeBackend === 'system') {
-      if (state.osEnglishWarn) {
-        html +=
-          '<button type="button" class="uu-ime-cand" data-ime-fix-english="1" data-tone="warn">⇄ 点此按 Shift 切回中文</button>';
-      } else if (state.osComposing) {
-        html +=
-          '<span class="uu-ime-py-badge uu-ime-system-badge">' +
-          escapeHtml(state.osCompText || '系统输入法组词中…') +
-          '</span>';
-        html += '<div class="uu-ime-cands">';
-        html += '<button type="button" class="uu-ime-cand" data-ime-sys-key="space" data-primary="1">1. 首选上屏</button>';
-        for (let i = 2; i <= 5; i++) {
-          html += '<button type="button" class="uu-ime-cand" data-ime-sys-key="' + i + '">' + i + '</button>';
-        }
-        html += '<button type="button" class="uu-ime-cand" data-ime-sys-key="prev">◀上页</button>';
-        html += '<button type="button" class="uu-ime-cand" data-ime-sys-key="next">▶下页</button>';
-        html += '<button type="button" class="uu-ime-cand" data-ime-sys-key="esc" data-tone="warn">取消</button>';
-        html += '</div>';
-      } else {
-        html += '<button type="button" class="uu-ime-cand" data-ime-engine="1" title="切换系统/离线词表">引擎:系统</button>';
-        html += '<button type="button" class="uu-ime-cand" data-ime-sys-key="shift">Shift中英</button>';
-        html += '<div class="uu-ime-cands">';
-        html += '<button type="button" class="uu-ime-cand" data-quick="1" data-ime-quick="@">@选猫</button>';
-        for (let i = 0; i < QUICK_PHRASES.length; i++) {
-          const qp = escapeHtml(QUICK_PHRASES[i]);
-          html +=
-            '<button type="button" class="uu-ime-cand" data-quick="1" data-ime-quick="' + qp + '">' + qp + '</button>';
-        }
-        html += '</div>';
-      }
-      html += '<button type="button" class="uu-ime-hide-btn" data-ime-hide="1" title="收起键盘">▾</button>';
-      html += '</div>';
-    } else {
     if (state.imeBuffer) {
       html += '<span class="uu-ime-py-badge">' + escapeHtml(state.imeDisplayPy || state.imeBuffer) + '</span>';
       html += '<div class="uu-ime-cands">';
@@ -743,7 +583,6 @@
     }
     html += '<button type="button" class="uu-ime-hide-btn" data-ime-hide="1" title="收起键盘">▾</button>';
     html += '</div>';
-    }
 
     html += '<div class="uu-ime-rows">';
     if (state.imeLang === 'num') {
@@ -947,39 +786,6 @@
 
       // Candidate & quick-phrase clicks (fires cleanly when not horizontally dragged!)
       imeEl.addEventListener('click', function (e) {
-        const sysKeyBtn = e.target.closest('[data-ime-sys-key]');
-        if (sysKeyBtn) {
-          e.stopPropagation();
-          const key = sysKeyBtn.getAttribute('data-ime-sys-key') || '';
-          if (key === 'space') void sendSystemTokens(['space']);
-          else if (key === 'prev') void sendSystemTokens(['prev']);
-          else if (key === 'next') void sendSystemTokens(['next']);
-          else if (key === 'esc') void sendSystemTokens(['esc']);
-          else if (/^[2-5]$/.test(key)) void sendSystemTokens([key]);
-          return;
-        }
-        const engineBtn = e.target.closest('[data-ime-engine]');
-        if (engineBtn) {
-          e.stopPropagation();
-          state.imeBackend = state.imeBackend === 'system' ? 'local' : 'system';
-          state.systemImeSupported = state.imeBackend === 'system';
-          clearSystemCompositionState();
-          state.imeBuffer = '';
-          savePrefs();
-          if (state.imeBackend === 'system') void probeSystemIme();
-          renderIme();
-          return;
-        }
-        const fixBtn = e.target.closest('[data-ime-fix-english]');
-        if (fixBtn) {
-          e.stopPropagation();
-          const count = state.osEnglishRun.length;
-          for (let i = 0; i < count; i++) deleteAtCaret();
-          void sendSystemTokens(['shift']);
-          clearSystemCompositionState();
-          renderIme();
-          return;
-        }
         const candBtn = e.target.closest('[data-ime-cand]');
         if (candBtn) {
           e.stopPropagation();
@@ -990,14 +796,7 @@
         if (quickBtn) {
           e.stopPropagation();
           const q = quickBtn.getAttribute('data-ime-quick') || '';
-          if (state.imeBackend === 'system' && state.osComposing) {
-            void (async () => {
-              await commitSystemComposition();
-              insertAtCaret(q);
-            })();
-          } else {
-            insertAtCaret(q);
-          }
+          insertAtCaret(q);
         }
       });
 
@@ -1437,59 +1236,6 @@
       scroller.scrollBy({ left: e.deltaX, top: e.deltaY, behavior: 'instant' });
     },
     { capture: true, passive: false },
-  );
-
-  document.addEventListener(
-    'compositionstart',
-    function (e) {
-      if (state.imeBackend !== 'system' || state.imeLang !== 'zh' || !isEditableTextInput(e.target)) return;
-      state.osComposing = true;
-      state.osCompText = '';
-      state.osEnglishWarn = false;
-      state.osEnglishRun = '';
-      renderIme();
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'compositionupdate',
-    function (e) {
-      if (state.imeBackend !== 'system' || state.imeLang !== 'zh' || !isEditableTextInput(e.target)) return;
-      state.osComposing = true;
-      state.osCompText = String(e.data || '');
-      renderIme();
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'compositionend',
-    function (e) {
-      if (state.imeBackend !== 'system' || !isEditableTextInput(e.target)) return;
-      state.osComposing = false;
-      state.osCompText = '';
-      state.osEnglishWarn = false;
-      state.osEnglishRun = '';
-      renderIme();
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'input',
-    function (e) {
-      if (state.imeBackend !== 'system' || state.imeLang !== 'zh' || state.osComposing) return;
-      if (!isEditableTextInput(e.target)) return;
-      if (Date.now() - systemImeLastLetterAt > 60) return;
-      const data = String(e.data || '');
-      if (!data || !/[a-z]/i.test(data)) return;
-      systemImeLastLetterAt = 0;
-      state.osEnglishWarn = true;
-      state.osEnglishRun += data;
-      renderIme();
-    },
-    true,
   );
 
   /* Auto-open Built-in Upright Pinyin Keyboard whenever an editable input is focused in mobile mode! */

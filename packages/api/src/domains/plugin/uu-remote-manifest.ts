@@ -2,14 +2,14 @@ import { validateManifest } from '@clowder-ai/plugin-contract';
 
 const rawManifest = {
   pluginId: 'official.uu-remote',
-  version: '0.1.6',
+  version: '0.1.7',
   contractVersion: '0.4.0-candidate.0',
   name: 'UU 远程竖屏工作台',
   description: {
     default:
-      '复用 Clowder 原生猫猫会话的手机竖屏工作台：支持 90° 满屏旋转、随画面正立的输入法键盘、真实 Windows 微软拼音/搜狗桥接、手指按住滑动与单向手机推送。',
+      '复用 Clowder 原生猫猫会话的手机竖屏工作台：支持 90° 满屏旋转、随画面正立的内置雾凇拼音整句键盘、手指按住滑动与单向手机推送。',
     translations: {
-      en: 'Native Clowder portrait workspace for NetEase UU Remote: 90° rotation, an upright IME keyboard bridging real Windows Pinyin/Sogou input, finger scrolling, and outbound mobile notifications.',
+      en: 'Native Clowder portrait workspace for NetEase UU Remote: 90° rotation, a built-in upright Rime Ice sentence keyboard, finger scrolling, and outbound mobile notifications.',
     },
   },
   icon: {

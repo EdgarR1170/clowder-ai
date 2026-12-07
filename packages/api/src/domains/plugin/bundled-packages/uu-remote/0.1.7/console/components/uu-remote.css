@@ -649,19 +649,6 @@ html[data-uu-mobile="1"][data-uu-ime-open="1"] .uu-ime-dock {
   transform: translateY(-2px) scale(1.04);
 }
 
-.uu-ime-cand[data-tone="warn"] {
-  background: #b9652f;
-  border-color: #e39a69;
-  color: #fff7ef;
-}
-
-.uu-ime-system-badge {
-  max-width: 150px;
-  background: rgba(111, 168, 220, 0.2);
-  border-color: rgba(111, 168, 220, 0.55);
-  color: #d9edff;
-}
-
 /* Suppress text selection while finger-drag scrolling */
 html[data-uu-dragging="1"],
 html[data-uu-dragging="1"] * {

@@ -1,5 +1,4 @@
 import { decideHubApproval, listPendingDecisions, resolveUserMention, respondRuntimeInteraction } from './decisions.js';
-import { sanitizeSystemImeTokens } from './system-ime.js';
 
 export const DEFAULT_REMOTE_PORT = 48125;
 export const FORBIDDEN_PORTS = new Set([3001, 3002, 3003, 3004, 3011, 3012, 5102, 6379, 6397, 6398, 6399]);
@@ -127,7 +126,7 @@ export class RemoteWorkspaceService {
     this.serverStatus = options.serverStatus;
     this.openWindow = options.openWindow;
     this.touchKeyboard = options.touchKeyboard ?? null;
-    this.systemIme = options.systemIme ?? null;
+    this.smartIme = options.smartIme ?? null;
     this.listenPortOverride = options.listenPortOverride;
   }
 
@@ -473,11 +472,15 @@ export class RemoteWorkspaceService {
         const action = typeof payload?.action === 'string' ? payload.action : 'status';
         return this.touchKeyboard.execute(action);
       }
-      case 'system-ime': {
-        const tokens = sanitizeSystemImeTokens(payload?.tokens);
-        if (!this.systemIme) return { ok: false, supported: false, sent: false };
-        if (tokens.length === 0) return { ok: true, supported: true, sent: false };
-        return this.systemIme.send(tokens);
+      case 'ime-query': {
+        if (!this.smartIme) return { displayPinyin: '', candidates: [] };
+        const input = typeof payload?.input === 'string' ? payload.input : '';
+        return this.smartIme.query(input);
+      }
+      case 'ime-pick': {
+        if (!this.smartIme) return { ok: false };
+        this.smartIme.recordPick(typeof payload?.text === 'string' ? payload.text : '');
+        return { ok: true };
       }
       default:
         throw new Error(`未知的远程操作: ${String(op)}`);

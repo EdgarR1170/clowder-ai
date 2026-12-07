@@ -4,7 +4,7 @@ import { buildPdlPanelHtml } from './html.js';
 import { PushMonitor, sendTestPush } from './notifier.js';
 import { LoopbackRemoteServer } from './server.js';
 import { DEFAULT_REMOTE_PORT, RemoteWorkspaceService, readValidatedConfig } from './service.js';
-import { WindowsSystemImeBridge } from './system-ime.js';
+import { SmartPinyinIme } from './smart-ime.js';
 import { WindowsTouchKeyboardController } from './touch-keyboard.js';
 import { UpstreamClient } from './upstream.js';
 import { openPortraitCompanionWindow } from './window-launcher.js';
@@ -106,7 +106,7 @@ export function createUuRemotePlugin(options = {}) {
           });
           const touchKeyboard =
             options.touchKeyboard ?? new WindowsTouchKeyboardController({ platform: options.platform });
-          const systemIme = options.systemIme ?? new WindowsSystemImeBridge({ platform: options.platform });
+          const smartIme = options.smartIme ?? new SmartPinyinIme({ dataPath: host.dataPath });
 
           let service = null;
           const server = new LoopbackRemoteServer({
@@ -121,7 +121,7 @@ export function createUuRemotePlugin(options = {}) {
             host,
             upstream,
             touchKeyboard,
-            systemIme,
+            smartIme,
             listenPortOverride: options.listenPort,
             serverStatus: () => server.status(),
             openWindow: () =>
@@ -130,6 +130,14 @@ export function createUuRemotePlugin(options = {}) {
                 platform: options.platform,
               }),
           });
+
+          if (typeof smartIme.ready === 'function') {
+            void smartIme.ready().catch((error) => {
+              host.log('warn', 'uu-remote rime-ice dictionary failed to load', {
+                error: String(error?.message ?? error),
+              });
+            });
+          }
 
           const bootListener = async () => {
             const cfg = await readValidatedConfig(host.config, options.listenPort);
@@ -154,7 +162,6 @@ export function createUuRemotePlugin(options = {}) {
           } catch (error) {
             pushMonitor?.stop();
             touchKeyboard.close?.();
-            systemIme.close?.();
             upstream.close();
             if (activeServer === server) activeServer = null;
             throw error;
@@ -227,7 +234,6 @@ export function createUuRemotePlugin(options = {}) {
                 await server.stop();
               } finally {
                 touchKeyboard.close?.();
-                systemIme.close?.();
                 upstream.close();
                 if (activeServer === server) activeServer = null;
               }
