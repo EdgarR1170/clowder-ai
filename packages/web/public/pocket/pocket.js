@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  const FRAME = 3000;
+  const FRAME = 2400;
   const MAX_PARTS = 8;
   const state = {
     config: null,
@@ -50,6 +50,15 @@
   }
   function randomId(prefix) {
     return `${prefix}_${bytesToB64(randomBytes(12))}`;
+  }
+
+  function clientMessageId() {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    const bytes = randomBytes(16);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
   async function deflate(bytes) {
@@ -216,7 +225,12 @@
     const query = new URLSearchParams(state.cursor ? { since: state.cursor } : {});
     const ws = new WebSocket(`${server}/${encodeURIComponent(state.channels.downTopic)}/ws?${query.toString()}`);
     state.ws = ws;
-    ws.onopen = () => setOnline(true, '在线');
+    ws.onopen = () => {
+      setOnline(true, '在线');
+      // Subscribe first, then request the snapshot; otherwise the downstream
+      // snapshot can be published before this socket exists and is lost.
+      void sendUp({ op: 'sync.request', args: {} }).catch(() => {});
+    };
     ws.onmessage = (message) => {
       try {
         const event = JSON.parse(message.data);
@@ -245,17 +259,23 @@
       state.decisions = Array.isArray(frame.decisions) ? frame.decisions : [];
       state.threads = Array.isArray(frame.threads) ? frame.threads : [];
       state.conciergeThreadId = frame.concierge?.threadId || state.conciergeThreadId;
-      state.concierge = sortedMessages((frame.concierge?.messages ?? state.concierge).map(uiMessage));
+      state.concierge = withPending(frame.concierge?.messages ?? [], state.concierge);
       if (frame.activeThreadId) state.activeThreadId = frame.activeThreadId;
       if (state.activeThreadId && frame.thread?.threadId === state.activeThreadId) {
-        state.messages[state.activeThreadId] = sortedMessages((frame.thread.messages ?? []).map(uiMessage));
+        state.messages[state.activeThreadId] = withPending(
+          frame.thread.messages ?? [],
+          state.messages[state.activeThreadId] ?? [],
+        );
       }
       renderAll();
       return;
     }
     if (frame.type === 'thread') {
       if (frame.threadId) {
-        state.messages[frame.threadId] = sortedMessages((frame.messages ?? []).map(uiMessage));
+        state.messages[frame.threadId] = withPending(
+          frame.messages ?? [],
+          state.messages[frame.threadId] ?? [],
+        );
         if (state.activeThreadId === frame.threadId) renderThread();
         if (frame.title && !state.threads.some((thread) => thread.id === frame.threadId)) {
           state.threads.unshift({ id: frame.threadId, title: frame.title });
@@ -320,6 +340,20 @@
 
   function sortedMessages(list) {
     return [...list].sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+  }
+
+  function withPending(serverMessages, previous) {
+    const server = serverMessages.map(uiMessage);
+    const pending = previous.filter(
+      (message) =>
+        message.pending &&
+        !server.some(
+          (item) =>
+            (message.clientMessageId && item.clientMessageId === message.clientMessageId) ||
+            (item.role === 'user' && item.text === message.text),
+        ),
+    );
+    return sortedMessages([...server, ...pending]);
   }
 
   function clearPending(threadId, clientMessageId, text) {
@@ -423,7 +457,17 @@
     }
     const mentions = $('mention-list');
     mentions.replaceChildren();
-    const available = state.cats.filter((cat) => cat.available !== false);
+    const rank = (cat) => {
+      if (cat.id === 'jinge') return 0;
+      if (cat.accountRef || cat.configurationSource === 'managed_account') return 1;
+      return 2;
+    };
+    const available = state.cats
+      .filter((cat) => {
+        if (cat.roster && typeof cat.roster === 'object') return cat.roster.available !== false;
+        return cat.available !== false;
+      })
+      .sort((a, b) => rank(a) - rank(b));
     for (const cat of available) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -508,7 +552,10 @@
   async function boot() {
     bindSetup();
     if ('serviceWorker' in navigator) {
-      void navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+      void navigator.serviceWorker
+        .register('./sw.js', { scope: './' })
+        .then((registration) => registration.update())
+        .catch(() => {});
     }
     const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
     let config = null;
@@ -541,12 +588,8 @@
     bindUi();
     renderAll();
     setOnline(false, '连接中');
+    // The initial sync is sent by ws.onopen after the subscription is live.
     startDownlink();
-    try {
-      await sendUp({ op: 'sync.request', args: {} });
-    } catch {
-      setOnline(false, '离线重连');
-    }
   }
 
   function bindUi() {
@@ -574,7 +617,7 @@
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
-      const clientMsgId = randomId('c');
+      const clientMsgId = clientMessageId();
       state.concierge.push({ role: 'user', type: 'user', text, pending: true, clientMessageId: clientMsgId, timestamp: Date.now() });
       state.thinking = true;
       renderConcierge();
@@ -595,7 +638,7 @@
       if (!text || !state.activeThreadId) return;
       input.value = '';
       const threadId = state.activeThreadId;
-      const clientMsgId = randomId('t');
+      const clientMsgId = clientMessageId();
       const list = state.messages[threadId] || (state.messages[threadId] = []);
       list.push({ role: 'user', type: 'user', text, pending: true, clientMessageId: clientMsgId, timestamp: Date.now() });
       state.thinking = true;

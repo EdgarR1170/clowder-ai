@@ -1,9 +1,29 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { SESSION_COOKIE_NAME, sessionStore } from '../../infrastructure/session-auth.js';
 import type { RelayRpcPort } from './ntfy-relay-bridge.js';
 
-type CatLike = { id?: unknown; available?: unknown; mentionPatterns?: unknown };
+type CatLike = {
+  id?: unknown;
+  available?: unknown;
+  roster?: { available?: unknown } | null;
+  accountRef?: unknown;
+  configurationSource?: unknown;
+  mentionPatterns?: unknown;
+};
 type ThreadLike = { preferredCats?: unknown };
+
+function idempotencyKeyFor(clientMsgId: string): string {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientMsgId)
+    ? clientMsgId
+    : randomUUID();
+}
+
+function isAvailableCat(cat: CatLike): cat is CatLike & { id: string } {
+  if (typeof cat.id !== 'string') return false;
+  if (cat.roster && typeof cat.roster === 'object') return cat.roster.available !== false;
+  return cat.available !== false;
+}
 
 export function hasExplicitCatMention(text: string): boolean {
   return /(^|\s)@[^\s]+/u.test(text);
@@ -17,14 +37,21 @@ export function selectFallbackCat(
   text: string,
 ): string | null {
   if (hasExplicitCatMention(text)) return null;
-  const available = cats.filter(
-    (cat): cat is CatLike & { id: string } => typeof cat.id === 'string' && cat.available !== false,
-  );
+  const available = cats.filter(isAvailableCat);
   if (available.length === 0) return null;
   for (const preferred of [...preferredCats, dutyCatProfileId].filter((id): id is string => Boolean(id))) {
     if (available.some((cat) => cat.id === preferred)) return preferred;
   }
-  return available[0]?.id ?? null;
+  // The field-proven duty cat is the safest fallback when no explicit
+  // preference exists; otherwise use the first genuinely available cat.
+  const jinge = available.find((cat) => cat.id === 'jinge');
+  if (jinge) return jinge.id;
+  const bound = available.find(
+    (cat) =>
+      (typeof cat.accountRef === 'string' && cat.accountRef.length > 0) ||
+      cat.configurationSource === 'managed_account',
+  );
+  return bound?.id ?? available[0]?.id ?? null;
 }
 
 /**
@@ -72,7 +99,7 @@ export function createMobileRelayRpc(app: FastifyInstance, ownerUserId: string):
         json('GET', '/api/cats'),
         json('GET', '/api/concierge/work/decisions?view=unified&includeUserMentions=true&limit=20'),
         json('GET', '/api/threads?view=sidebar'),
-        conciergeThread(),
+        conciergeThread().catch(() => ({ threadId: '', messages: [] })),
       ]);
       return {
         type: 'snapshot',
@@ -107,7 +134,7 @@ export function createMobileRelayRpc(app: FastifyInstance, ownerUserId: string):
       await json('POST', '/api/messages', {
         threadId: thread.threadId,
         content: payload.text,
-        idempotencyKey: payload.clientMsgId,
+        idempotencyKey: idempotencyKeyFor(payload.clientMsgId),
         ...(fallback ? { mentions: [fallback] } : {}),
       });
       return { type: 'ack', threadId: thread.threadId, clientMsgId: payload.clientMsgId };
@@ -134,7 +161,7 @@ export function createMobileRelayRpc(app: FastifyInstance, ownerUserId: string):
       await json('POST', '/api/messages', {
         threadId: payload.threadId,
         content: payload.text,
-        idempotencyKey: payload.clientMsgId,
+        idempotencyKey: idempotencyKeyFor(payload.clientMsgId),
         ...(payload.mentions?.length ? { mentions: payload.mentions } : {}),
       });
       return { type: 'ack', threadId: payload.threadId, clientMsgId: payload.clientMsgId };

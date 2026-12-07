@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { NtfyRelayCipher } from '../src/services/mobile-relay/ntfy-e2ee-crypto.js';
+import { NtfyRelayCipher, type RelayEnvelope } from '../src/services/mobile-relay/ntfy-e2ee-crypto.js';
 import { NtfyRelayService } from '../src/services/mobile-relay/ntfy-relay-service.js';
 
 const rpc = {
@@ -76,9 +76,9 @@ test('broadcastFrame coalesces messages into one encrypted downlink batch', asyn
     service.broadcastFrame({ type: 'turn_completed', threadId: 't1' }, 'm2');
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(sends.length, 1);
-    assert.match(String(sends[0]!.topic), /^clw1d_/);
-    const envelope = JSON.parse(String(sends[0]!.message));
-    const opened = new NtfyRelayCipher(master).open('down', envelope);
+    const envelope = sends[0]!;
+    assert.equal(envelope.v, 1);
+    const opened = new NtfyRelayCipher(master).open('down', envelope as RelayEnvelope);
     assert.equal(opened.complete, true);
     assert.equal((opened.payload as { type: string }).type, 'batch');
     assert.equal((opened.payload as { frames: unknown[] }).frames.length, 2);

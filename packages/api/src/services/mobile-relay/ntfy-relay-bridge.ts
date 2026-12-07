@@ -173,11 +173,16 @@ export class NtfyRelayBridge {
       ts: this.now(),
     });
     for (const envelope of envelopes) {
-      const response = await this.fetchImpl(`${this.options.serverUrl.replace(/\/+$/, '')}/`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ topic: this.options.cipher.channels.downTopic, message: JSON.stringify(envelope) }),
-      });
+      // Topic endpoint POST is exactly what the browser uses for uplink and
+      // avoids ntfy's root JSON publish path returning 500 for relay frames.
+      const response = await this.fetchImpl(
+        `${this.options.serverUrl.replace(/\/+$/, '')}/${encodeURIComponent(this.options.cipher.channels.downTopic)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+          body: JSON.stringify(envelope),
+        },
+      );
       if (!response.ok) throw new Error(`ntfy downlink HTTP ${response.status}`);
       if (envelopes.length > 1) await this.sleep(150);
     }

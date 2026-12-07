@@ -2,7 +2,9 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } f
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 export const RELAY_VERSION = 1;
-export const RELAY_FRAME_BYTES = 3000;
+// ntfy's 4096-byte message cap applies to the Base64 envelope, not just the
+// compressed bytes. 2400 B leaves room for JSON + Base64 expansion + GCM tag.
+export const RELAY_FRAME_BYTES = 2400;
 export const RELAY_MAX_PARTS = 8;
 export const RELAY_MAX_CLOCK_SKEW_MS = 120_000;
 

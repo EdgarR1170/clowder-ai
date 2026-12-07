@@ -34,14 +34,19 @@ function line(value: string, max: number): string {
 export async function readCompanionSettings(
   configuration: Pick<HostPluginConfigurationService, 'readActionInput'>,
 ): Promise<CompanionSettings> {
-  const values = (await configuration.readActionInput(COMPANION_PLUGIN_ID)) as Record<string, string>;
+  const raw = await configuration.readActionInput(COMPANION_PLUGIN_ID).catch(() => undefined);
+  const values = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof CompanionSettings, unknown>>;
+  const text = (value: unknown): string => (typeof value === 'string' ? value : '');
   return {
-    dutyCatProfileId: catRegistry.has(values.dutyCatProfileId) ? values.dutyCatProfileId : defaultMember(),
-    displayName: line(values.displayName, 50),
-    personaTone: line(values.personaTone, 200),
+    dutyCatProfileId:
+      typeof values.dutyCatProfileId === 'string' && catRegistry.has(values.dutyCatProfileId)
+        ? values.dutyCatProfileId
+        : defaultMember(),
+    displayName: line(text(values.displayName), 50),
+    personaTone: line(text(values.personaTone), 200),
     proactivePolicy: values.proactivePolicy as CompanionSettings['proactivePolicy'],
     behaviorEnabled: values.behaviorEnabled === 'true',
     skin: values.skin as CompanionSettings['skin'],
-    ballSize: Math.min(192, Math.max(43, Number(values.ballSize))),
+    ballSize: Math.min(192, Math.max(43, Number(values.ballSize) || 0)),
   };
 }

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createOutboundFetch } from '../../infrastructure/outbound-fetch.js';
 
 export type MobilePushChannel = 'off' | 'ntfy' | 'wxpusher' | 'serverchan3' | 'wecom';
 
@@ -103,7 +104,7 @@ export function normalizeMobilePushConfig(input: unknown, previous?: Partial<Mob
  */
 export class MobilePushNotifier {
   private readonly fetchImpl: typeof fetch;
-  constructor(fetchImpl: typeof fetch = globalThis.fetch) {
+  constructor(fetchImpl: typeof fetch = createOutboundFetch()) {
     this.fetchImpl = fetchImpl;
   }
 

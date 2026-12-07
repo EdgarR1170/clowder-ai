@@ -68,7 +68,7 @@ test('rejects expired timestamps, tampered ciphertext, duplicates and missing fr
 
   const fragmented = sender.seal(
     'down',
-    { text: randomBytes(20_000).toString('hex') },
+    { text: randomBytes(15_000).toString('hex') },
     { kid: 'dev_1', seq: 5, msgId: 'm_missing' },
   );
   assert.ok(fragmented.length > 1);

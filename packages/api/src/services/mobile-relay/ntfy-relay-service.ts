@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { createOutboundFetch } from '../../infrastructure/outbound-fetch.js';
 import { NtfyRelayCipher } from './ntfy-e2ee-crypto.js';
 import { NtfyRelayBridge, type RelayDevice, type RelayRpcPort } from './ntfy-relay-bridge.js';
 
@@ -47,12 +48,14 @@ export interface NtfyRelayServiceOptions {
   now?: () => number;
   stateFile?: string;
   broadcastWindowMs?: number;
+  onStreamError?: (kid: string, error: Error, status?: number) => void;
 }
 
 export class NtfyRelayService {
   private readonly runtimes = new Map<string, DeviceRuntime>();
   private readonly options: NtfyRelayServiceOptions;
   private readonly broadcastWindowMs: number;
+  private readonly outboundFetch: typeof fetch;
   private pendingFrames: Array<{ frame: unknown; dedupeKey?: string }> = [];
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly seenFrames = new Map<string, number>();
@@ -74,6 +77,7 @@ export class NtfyRelayService {
     }
     this.options = options;
     this.broadcastWindowMs = options.broadcastWindowMs ?? 1500;
+    this.outboundFetch = options.fetchImpl ?? createOutboundFetch();
     this.loadPersistedDevices();
   }
 
@@ -85,8 +89,16 @@ export class NtfyRelayService {
       ...(this.options.alertTopic ? { alertTopic: this.options.alertTopic } : {}),
       cipher,
       rpc: this.options.rpc,
-      ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
+      fetchImpl: this.outboundFetch,
       ...(this.options.now ? { now: this.options.now } : {}),
+      onStreamError: (error, status) => {
+        if (this.options.onStreamError) this.options.onStreamError(device.kid, error, status);
+        // Never silently lose the only inbound command channel.
+        console.error(
+          '[mobile-relay] uplink stream error',
+          JSON.stringify({ kid: device.kid, status: status ?? null, error: error.message }),
+        );
+      },
     });
     bridge.registerDevice(device);
     return { device, masterSecret, bridge, cipher, timersStarted: false };

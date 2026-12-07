@@ -58,7 +58,8 @@ test('dispatches only the five whitelisted operations and publishes a downlink r
   await bridge.handleEnvelope(envelope);
   assert.deepEqual(calls, ['thread.send']);
   assert.equal(sends.length, 1);
-  assert.match(sends[0]!.topic as string, /^clw1d_/);
+  assert.equal(sends[0]!.v, 1);
+  assert.equal(sends[0]!.kid, KID);
 });
 
 test('rejects unknown operations, replayed envelopes and revoked devices', async () => {
