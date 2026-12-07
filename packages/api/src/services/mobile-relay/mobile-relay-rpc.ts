@@ -1,0 +1,98 @@
+import type { FastifyInstance } from 'fastify';
+import { SESSION_COOKIE_NAME, sessionStore } from '../../infrastructure/session-auth.js';
+import type { RelayRpcPort } from './ntfy-relay-bridge.js';
+
+/**
+ * The bridge exposes only these fixed business routes to decrypted phone RPC.
+ * It uses a server-minted loopback owner session and never forwards a URL,
+ * header, host or arbitrary HTTP request from the phone.
+ */
+export function createMobileRelayRpc(app: FastifyInstance, ownerUserId: string): RelayRpcPort {
+  const token = sessionStore.create(ownerUserId, { localOwner: true });
+  const session = sessionStore.resolve(token);
+  if (!session) throw new Error('[mobile-relay] failed to mint internal owner session');
+  const cookie = `${SESSION_COOKIE_NAME}=${token}`;
+  const csrfToken = session.csrfToken;
+
+  async function json(method: 'GET' | 'POST', url: string, body?: unknown): Promise<Record<string, unknown>> {
+    const response = await app.inject({
+      method,
+      url,
+      headers: {
+        cookie,
+        'x-csrf-token': csrfToken,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+    });
+    if (response.statusCode >= 400) throw new Error(`relay rpc ${method} ${url} HTTP ${response.statusCode}`);
+    try {
+      return response.json() as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
+
+  async function conciergeThread(): Promise<{ threadId: string; messages: unknown[] }> {
+    const created = await json('POST', '/api/concierge/thread', {});
+    const threadId = typeof created.threadId === 'string' ? created.threadId : '';
+    if (!threadId) throw new Error('concierge thread unavailable');
+    const history = await json('GET', `/api/messages?threadId=${encodeURIComponent(threadId)}&limit=20`);
+    return { threadId, messages: Array.isArray(history.messages) ? history.messages : [] };
+  }
+
+  return {
+    async 'sync.request'(payload) {
+      const [cats, decisionsResponse, threadsResponse, concierge] = await Promise.all([
+        json('GET', '/api/cats'),
+        json('GET', '/api/concierge/work/decisions?view=unified&includeUserMentions=true&limit=20'),
+        json('GET', '/api/threads?view=sidebar'),
+        conciergeThread(),
+      ]);
+      return {
+        type: 'snapshot',
+        cats: Array.isArray(cats.cats) ? cats.cats : [],
+        decisions: Array.isArray(decisionsResponse.items) ? decisionsResponse.items : [],
+        threads: Array.isArray(threadsResponse.threads) ? threadsResponse.threads : [],
+        concierge: { threadId: concierge.threadId, messages: concierge.messages },
+        ...(payload.activeThreadId ? { activeThreadId: payload.activeThreadId } : {}),
+      };
+    },
+    async 'concierge.send'(payload) {
+      const thread = await conciergeThread();
+      await json('POST', '/api/messages', {
+        threadId: thread.threadId,
+        content: payload.text,
+        idempotencyKey: payload.clientMsgId,
+      });
+      return { type: 'ack', threadId: thread.threadId, clientMsgId: payload.clientMsgId };
+    },
+    async 'decision.resolve'(payload) {
+      await json('POST', '/api/concierge/confirm', {
+        confirmationId: payload.decisionId,
+        status: payload.action === 'approve' ? 'confirmed' : 'cancelled',
+      });
+      return { type: 'ack', decisionId: payload.decisionId, action: payload.action };
+    },
+    async 'thread.fetch'(payload) {
+      const history = await json(
+        'GET',
+        `/api/messages?threadId=${encodeURIComponent(payload.threadId)}&limit=${payload.limit ?? 30}`,
+      );
+      return {
+        type: 'thread',
+        threadId: payload.threadId,
+        messages: Array.isArray(history.messages) ? history.messages : [],
+      };
+    },
+    async 'thread.send'(payload) {
+      await json('POST', '/api/messages', {
+        threadId: payload.threadId,
+        content: payload.text,
+        idempotencyKey: payload.clientMsgId,
+        ...(payload.mentions?.length ? { mentions: payload.mentions } : {}),
+      });
+      return { type: 'ack', threadId: payload.threadId, clientMsgId: payload.clientMsgId };
+    },
+  };
+}

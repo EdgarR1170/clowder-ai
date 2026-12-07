@@ -52,6 +52,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <body>
         <script
+          id="cat-cafe-pocket-redirect"
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: a mobile-only pre-bootstrap redirect prevents the desktop PDL from mounting on a phone.
+          dangerouslySetInnerHTML={{
+            __html:
+              "(()=>{try{if(!matchMedia('(max-width: 768px)').matches)return;const p=location.pathname;if(p==='/pair'||p.startsWith('/pair/')||p.startsWith('/settings/')||p==='/pocket'||p.startsWith('/pocket/'))return;location.replace('/pocket/index.html'+(location.hash||''));}catch{}})();",
+          }}
+        />
+        <script
           id="cat-cafe-random-uuid-fallback"
           // biome-ignore lint/security/noDangerouslySetInnerHtml: synchronous pre-bootstrap compatibility shim; non-secure LAN previews lack crypto.randomUUID.
           dangerouslySetInnerHTML={{

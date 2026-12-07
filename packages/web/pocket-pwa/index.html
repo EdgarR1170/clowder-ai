@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#141413" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./pocket.css" />
+    <title>Clowder Pocket</title>
+  </head>
+  <body>
+    <div class="pocket-shell">
+      <header class="pocket-head">
+        <div>
+          <div class="pocket-kicker">CLOWDER POCKET</div>
+          <h1 id="view-title">猫猫球</h1>
+        </div>
+        <span id="online" class="online offline" title="连接状态">连接中</span>
+      </header>
+
+      <main class="pocket-main">
+        <section id="concierge-view" class="view active" aria-label="猫猫球">
+          <div id="pending" class="pending-list"></div>
+          <div id="concierge-messages" class="messages" aria-live="polite"></div>
+          <form id="concierge-form" class="composer">
+            <textarea id="concierge-input" rows="1" placeholder="和猫猫球说一句话…" enterkeyhint="send"></textarea>
+            <button type="submit" aria-label="发送">发送</button>
+          </form>
+        </section>
+
+        <section id="threads-view" class="view" aria-label="多猫会话">
+          <div class="thread-bar">
+            <button id="open-threads" type="button">切换线程</button>
+            <strong id="thread-title">选择一个会话</strong>
+          </div>
+          <div id="thread-messages" class="messages" aria-live="polite"></div>
+          <div id="thinking" class="thinking" hidden>猫猫正在思考…</div>
+          <form id="thread-form" class="composer">
+            <textarea id="thread-input" rows="1" placeholder="发消息给猫猫…" enterkeyhint="send"></textarea>
+            <button type="submit" aria-label="发送">发送</button>
+          </form>
+        </section>
+      </main>
+
+      <nav class="mode-dock" aria-label="主导航">
+        <button type="button" data-view="concierge" class="active">猫猫球<span id="badge" class="badge" hidden>0</span></button>
+        <button type="button" data-view="threads">多猫会话</button>
+      </nav>
+    </div>
+
+    <div id="thread-drawer" class="drawer" hidden>
+      <div class="drawer-card">
+        <header><strong>选择会话</strong><button id="close-threads" type="button">关闭</button></header>
+        <div id="thread-list" class="thread-list"></div>
+        <div id="mention-list" class="mention-list"></div>
+      </div>
+    </div>
+
+    <div id="setup" class="setup" hidden>
+      <div class="setup-card">
+        <h2>连接 Clowder Pocket</h2>
+        <p>在电脑 Clowder 的「设置 → 手机端 PWA 连接 → 5G 加密信箱」生成二维码，然后重新扫码打开。</p>
+        <label>如果已经复制了配对链接，请粘贴到下面：</label>
+        <textarea id="setup-link" rows="3" placeholder="https://…/pocket/#relay=…"></textarea>
+        <button id="setup-connect" type="button">连接</button>
+        <p id="setup-error" class="error" role="status"></p>
+      </div>
+    </div>
+
+    <script src="./pocket.js" defer></script>
+  </body>
+</html>

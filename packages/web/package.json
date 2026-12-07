@@ -4,8 +4,9 @@
   "private": true,
   "scripts": {
     "sync:vendor-assets": "node scripts/sync-vendor-assets.mjs",
-    "predev": "pnpm run sync:vendor-assets",
+    "predev": "pnpm run sync:vendor-assets && node scripts/build-pocket-pwa.mjs",
     "dev": "node scripts/sync-vendor-assets.mjs --watch -- next dev",
+    "build:pocket": "node scripts/build-pocket-pwa.mjs",
     "prebuild": "pnpm run sync:vendor-assets",
     "build": "node ../../scripts/run-preserving-signal-exit.mjs node ./node_modules/next/dist/bin/next build",
     "postbuild": "node scripts/write-build-stamp.cjs && pnpm run test:production-cache-policy",

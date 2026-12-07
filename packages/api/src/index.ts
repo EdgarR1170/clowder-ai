@@ -612,6 +612,7 @@ import { mediaRoutes } from './routes/media-routes.js';
 import { registerMemberMcpRoutes, resolveMemberToolFamiliesForCat } from './routes/member-mcp.js';
 import { resolveMessageStickerDirectories } from './routes/message-sticker-runtime-assets.js';
 import { mobilePairingRoutes } from './routes/mobile-pairing.js';
+import { mobileRelayRoutes } from './routes/mobile-relay-routes.js';
 import { mobileTunnelRoutes } from './routes/mobile-tunnel.js';
 import { registerPersonMemoryDecisionRoutes } from './routes/person-memory-decision-routes.js';
 import { personMemoryOwnerReadRoutes } from './routes/person-memory-owner-read.js';
@@ -631,6 +632,7 @@ import { registerWaitTerminationRoutes } from './routes/wait-termination-routes.
 import { ApiInstanceLease, type ApiInstanceLeaseInvalidation } from './services/ApiInstanceLease.js';
 import { MobilePushNotifier, notificationForDecision } from './services/mobile-push/mobile-push-notifier.js';
 import { MobilePushConfigStore, mobilePushRoutes } from './services/mobile-push/mobile-push-routes.js';
+import { createMobileRelayRpc } from './services/mobile-relay/mobile-relay-rpc.js';
 import { resolveActiveProjectRoot } from './utils/active-project-root.js';
 import { createCliExecutionOwnerService } from './utils/cli-process-ownership.js';
 import { resolveMemoryRepoPaths } from './utils/memory-root.js';
@@ -766,6 +768,22 @@ async function initializeApi(
     ownerUserId: privateUserId,
     store: mobilePushStore,
     notifier: mobilePushNotifier,
+  });
+  const relayServerUrl = mobilePushStore.get(privateUserId).ntfyServerUrl || 'https://ntfy.sh';
+  const relayAlertTopic = mobilePushStore.get(privateUserId).ntfyTopic || null;
+  const publicOrigin = getMobilePublicOrigin();
+  const frontendPort = process.env.FRONTEND_PORT?.trim() || '3003';
+  const pocketShellUrl =
+    process.env.POCKET_SHELL_URL?.trim() ||
+    (publicOrigin
+      ? `${publicOrigin}/pocket/index.html`
+      : `http://localhost:${frontendPort}/pocket/index.html`);
+  await app.register(mobileRelayRoutes, {
+    ownerUserId: privateUserId,
+    serverUrl: relayServerUrl,
+    alertTopic: relayAlertTopic,
+    pocketShellUrl,
+    rpc: createMobileRelayRpc(app, privateUserId),
   });
   registerMemberSaveDiagnostics(app, runtimeDeploymentRevision ?? undefined);
   registerConnectionDiagnostics(app);
