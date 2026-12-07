@@ -45,7 +45,7 @@ function harness() {
     sleep: async () => {},
   });
   bridge.registerDevice({ kid: KID, label: 'test', createdAt: new Date().toISOString(), lastSeq: 0 });
-  return { phone, bridge, calls, sends };
+  return { phone, bridge, calls, sends, master };
 }
 
 test('dispatches only the five whitelisted operations and publishes a downlink result', async () => {
@@ -74,6 +74,57 @@ test('rejects unknown operations, replayed envelopes and revoked devices', async
   bridge.revokeDevice(KID);
   const afterRevoke = phone.seal('up', { op: 'sync.request', args: {} }, { kid: KID, seq: 3 })[0]!;
   await assert.rejects(() => bridge.handleEnvelope(afterRevoke), /revoked/);
+});
+
+test('uses one long NDJSON stream, honors 429 backoff and never adds poll=1', async () => {
+  const { phone, calls, master } = harness();
+  const requested: string[] = [];
+  const errors: Array<{ message: string; status?: number }> = [];
+  const delays: number[] = [];
+  const envelope = phone.seal('up', { op: 'sync.request', args: {} }, { kid: KID, seq: 10 })[0]!;
+  let fetches = 0;
+  const streamBridge = new NtfyRelayBridge({
+    serverUrl: 'https://ntfy.example',
+    pocketShellUrl: 'https://pocket.example/pocket/index.html',
+    cipher: new NtfyRelayCipher(master),
+    rpc: {
+      'sync.request': async () => {
+        calls.push('sync.request');
+        return { type: 'snapshot', cats: [] };
+      },
+      'concierge.send': async () => ({ type: 'ack' }),
+      'decision.resolve': async () => ({ type: 'ack' }),
+      'thread.fetch': async () => ({ type: 'thread', threadId: 't1', messages: [] }),
+      'thread.send': async () => ({ type: 'ack' }),
+    },
+    fetchImpl: (async (url) => {
+      requested.push(String(url));
+      fetches += 1;
+      if (fetches === 1) return new Response('', { status: 429 });
+      return new Response(`${JSON.stringify({ id: 'evt-1', event: 'message', message: JSON.stringify(envelope) })}\n`, {
+        status: 200,
+      });
+    }) as typeof fetch,
+    sleep: async (ms) => {
+      delays.push(ms);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    },
+    reconnectBaseMs: 3,
+    reconnectMaxMs: 30,
+    onStreamError: (error, status) => errors.push({ message: error.message, ...(status ? { status } : {}) }),
+  });
+  streamBridge.registerDevice({ kid: KID, label: 'stream', createdAt: new Date().toISOString(), lastSeq: 0 });
+  streamBridge.start();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  streamBridge.stop();
+  assert.equal(requested.length >= 2, true);
+  assert.equal(
+    requested.some((url) => url.includes('poll=1')),
+    false,
+  );
+  assert.deepEqual(errors[0], { message: 'ntfy uplink HTTP 429', status: 429 });
+  assert.equal(delays[0], 3);
+  assert.equal(calls.includes('sync.request'), true);
 });
 
 test('fragmented uplink is reassembled before dispatch', async () => {

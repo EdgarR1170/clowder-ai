@@ -2,6 +2,31 @@ import type { FastifyInstance } from 'fastify';
 import { SESSION_COOKIE_NAME, sessionStore } from '../../infrastructure/session-auth.js';
 import type { RelayRpcPort } from './ntfy-relay-bridge.js';
 
+type CatLike = { id?: unknown; available?: unknown; mentionPatterns?: unknown };
+type ThreadLike = { preferredCats?: unknown };
+
+export function hasExplicitCatMention(text: string): boolean {
+  return /(^|\s)@[^\s]+/u.test(text);
+}
+
+/** Pick a real available duty/fallback cat when the owner did not name one. */
+export function selectFallbackCat(
+  cats: readonly CatLike[],
+  preferredCats: readonly string[],
+  dutyCatProfileId: string | null,
+  text: string,
+): string | null {
+  if (hasExplicitCatMention(text)) return null;
+  const available = cats.filter(
+    (cat): cat is CatLike & { id: string } => typeof cat.id === 'string' && cat.available !== false,
+  );
+  if (available.length === 0) return null;
+  for (const preferred of [...preferredCats, dutyCatProfileId].filter((id): id is string => Boolean(id))) {
+    if (available.some((cat) => cat.id === preferred)) return preferred;
+  }
+  return available[0]?.id ?? null;
+}
+
 /**
  * The bridge exposes only these fixed business routes to decrypted phone RPC.
  * It uses a server-minted loopback owner session and never forwards a URL,
@@ -60,10 +85,30 @@ export function createMobileRelayRpc(app: FastifyInstance, ownerUserId: string):
     },
     async 'concierge.send'(payload) {
       const thread = await conciergeThread();
+      const [catsResponse, configResponse, threadResponse] = await Promise.all([
+        json('GET', '/api/cats').catch(() => ({})),
+        json('GET', '/api/concierge/config').catch(() => ({})),
+        json('GET', `/api/threads/${encodeURIComponent(thread.threadId)}`).catch(() => ({})),
+      ]);
+      const cats = Array.isArray((catsResponse as { cats?: unknown }).cats)
+        ? (catsResponse as { cats: CatLike[] }).cats
+        : [];
+      const config = ((configResponse as { config?: unknown }).config ?? {}) as { dutyCatProfileId?: unknown };
+      const threadRecord = threadResponse as ThreadLike;
+      const preferredCats = Array.isArray(threadRecord.preferredCats)
+        ? threadRecord.preferredCats.filter((id): id is string => typeof id === 'string')
+        : [];
+      const fallback = selectFallbackCat(
+        cats,
+        preferredCats,
+        typeof config.dutyCatProfileId === 'string' ? config.dutyCatProfileId : null,
+        payload.text,
+      );
       await json('POST', '/api/messages', {
         threadId: thread.threadId,
         content: payload.text,
         idempotencyKey: payload.clientMsgId,
+        ...(fallback ? { mentions: [fallback] } : {}),
       });
       return { type: 'ack', threadId: thread.threadId, clientMsgId: payload.clientMsgId };
     },

@@ -633,6 +633,7 @@ import { ApiInstanceLease, type ApiInstanceLeaseInvalidation } from './services/
 import { MobilePushNotifier, notificationForDecision } from './services/mobile-push/mobile-push-notifier.js';
 import { MobilePushConfigStore, mobilePushRoutes } from './services/mobile-push/mobile-push-routes.js';
 import { createMobileRelayRpc } from './services/mobile-relay/mobile-relay-rpc.js';
+import { NtfyRelayService } from './services/mobile-relay/ntfy-relay-service.js';
 import { resolveActiveProjectRoot } from './utils/active-project-root.js';
 import { createCliExecutionOwnerService } from './utils/cli-process-ownership.js';
 import { resolveMemoryRepoPaths } from './utils/memory-root.js';
@@ -775,16 +776,56 @@ async function initializeApi(
   const frontendPort = process.env.FRONTEND_PORT?.trim() || '3003';
   const pocketShellUrl =
     process.env.POCKET_SHELL_URL?.trim() ||
-    (publicOrigin
-      ? `${publicOrigin}/pocket/index.html`
-      : `http://localhost:${frontendPort}/pocket/index.html`);
+    (publicOrigin ? `${publicOrigin}/pocket/index.html` : `http://localhost:${frontendPort}/pocket/index.html`);
+  const relayStateFile = join(process.env.CAT_CAFE_DATA_DIR ?? join(homedir(), '.cat-cafe'), 'mobile-relay.json');
+  const relayRpc = createMobileRelayRpc(app, privateUserId);
+  const mobileRelayService = new NtfyRelayService({
+    ownerUserId: privateUserId,
+    serverUrl: relayServerUrl,
+    alertTopic: relayAlertTopic,
+    pocketShellUrl,
+    rpc: relayRpc,
+    stateFile: relayStateFile,
+  });
   await app.register(mobileRelayRoutes, {
     ownerUserId: privateUserId,
     serverUrl: relayServerUrl,
     alertTopic: relayAlertTopic,
     pocketShellUrl,
-    rpc: createMobileRelayRpc(app, privateUserId),
+    rpc: relayRpc,
+    service: mobileRelayService,
   });
+  app.addHook('onReady', async () => mobileRelayService.startAll());
+
+  const mobileRelayFrameForMessage = (message: StoredMessage): Record<string, unknown> | null => {
+    if (!message.threadId || !message.content || message.recall || message.deletedAt) return null;
+    if (message.deliveryStatus === 'queued') return null;
+    const kind = message.from?.kind;
+    if (kind === 'system') return null;
+    const isUser = kind === 'user' || (!message.catId && kind !== 'agent');
+    return {
+      type: 'message',
+      threadId: message.threadId,
+      message: {
+        id: message.id,
+        type: isUser ? 'user' : 'cat',
+        role: isUser ? 'user' : 'cat',
+        catId: message.catId ?? null,
+        text: message.content,
+        timestamp: message.timestamp,
+        ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
+      },
+    };
+  };
+  const broadcastRelayMessage = (message: StoredMessage): void => {
+    const frame = mobileRelayFrameForMessage(message);
+    if (!frame) return;
+    const key = `${message.id}:${message.content.length}:${message.deliveryStatus ?? ''}`;
+    mobileRelayService.broadcastFrame(frame, key);
+    if ((frame.message as { role?: string }).role === 'cat') {
+      mobileRelayService.broadcastFrame({ type: 'turn_completed', threadId: message.threadId }, `turn:${key}`);
+    }
+  };
   registerMemberSaveDiagnostics(app, runtimeDeploymentRevision ?? undefined);
   registerConnectionDiagnostics(app);
 
@@ -6694,6 +6735,21 @@ async function initializeApi(
   messageStore.onTimelineChanged = (message) => {
     priorDeskTimeline?.(message);
     suggestions.desk.observeMessage(deskMessage(message));
+  };
+  const priorRelayAppend = appendListener;
+  appendListener = (message) => {
+    priorRelayAppend?.(message);
+    broadcastRelayMessage(message);
+  };
+  const priorRelayPublished = messagePublishedListener;
+  messagePublishedListener = (message) => {
+    priorRelayPublished?.(message);
+    broadcastRelayMessage(message);
+  };
+  const priorRelayTimeline = messageStore.onTimelineChanged;
+  messageStore.onTimelineChanged = (message) => {
+    priorRelayTimeline?.(message);
+    broadcastRelayMessage(message);
   };
   suggestions.registry.register(
     createVideoCommentsSuggestionAction({

@@ -19,9 +19,11 @@
     threads: [],
     messages: {},
     concierge: [],
+    conciergeThreadId: null,
     thinking: false,
     pollTimer: null,
     polling: false,
+    resyncTimers: new Map(),
     assemblies: new Map(),
     seq: Number(localStorage.getItem('pocket.seq') || '0') || 0,
   };
@@ -234,21 +236,26 @@
 
   function applyFrame(frame) {
     if (!frame || typeof frame !== 'object') return;
+    if (frame.type === 'batch' && Array.isArray(frame.frames)) {
+      for (const child of frame.frames) applyFrame(child);
+      return;
+    }
     if (frame.type === 'snapshot') {
       state.cats = Array.isArray(frame.cats) ? frame.cats : [];
       state.decisions = Array.isArray(frame.decisions) ? frame.decisions : [];
       state.threads = Array.isArray(frame.threads) ? frame.threads : [];
-      state.concierge = (frame.concierge?.messages ?? state.concierge).map(uiMessage);
+      state.conciergeThreadId = frame.concierge?.threadId || state.conciergeThreadId;
+      state.concierge = sortedMessages((frame.concierge?.messages ?? state.concierge).map(uiMessage));
       if (frame.activeThreadId) state.activeThreadId = frame.activeThreadId;
       if (state.activeThreadId && frame.thread?.threadId === state.activeThreadId) {
-        state.messages[state.activeThreadId] = (frame.thread.messages ?? []).map(uiMessage);
+        state.messages[state.activeThreadId] = sortedMessages((frame.thread.messages ?? []).map(uiMessage));
       }
       renderAll();
       return;
     }
     if (frame.type === 'thread') {
       if (frame.threadId) {
-        state.messages[frame.threadId] = (frame.messages ?? []).map(uiMessage);
+        state.messages[frame.threadId] = sortedMessages((frame.messages ?? []).map(uiMessage));
         if (state.activeThreadId === frame.threadId) renderThread();
         if (frame.title && !state.threads.some((thread) => thread.id === frame.threadId)) {
           state.threads.unshift({ id: frame.threadId, title: frame.title });
@@ -257,29 +264,95 @@
       return;
     }
     if (frame.type === 'message' && frame.threadId && frame.message) {
+      const incoming = uiMessage(frame.message);
       const list = state.messages[frame.threadId] ?? (state.messages[frame.threadId] = []);
-      list.push(uiMessage(frame.message));
+      const index = list.findIndex((message) => message.id && message.id === incoming.id);
+      if (index >= 0) list[index] = { ...list[index], ...incoming, pending: false };
+      else list.push(incoming);
+      if (incoming.role === 'user') {
+        clearPending(frame.threadId, incoming.clientMessageId, incoming.text);
+        if (frame.threadId === state.conciergeThreadId) clearPending(null, incoming.clientMessageId, incoming.text);
+      }
       if (frame.threadId === state.activeThreadId) renderThread();
-      if (frame.message.catName === 'concierge' || frame.threadId === 'concierge') {
-        state.concierge.push(uiMessage(frame.message));
+      if (frame.threadId === state.conciergeThreadId) {
+        const cIndex = state.concierge.findIndex((message) => message.id && message.id === incoming.id);
+        if (cIndex >= 0) state.concierge[cIndex] = incoming;
+        else state.concierge.push(incoming);
+        state.concierge = sortedMessages(state.concierge);
         renderConcierge();
       }
-      if (frame.message.role === 'cat') state.thinking = false;
+      if (incoming.role === 'cat') {
+        state.thinking = false;
+        clearPending(frame.threadId);
+        if (frame.threadId === state.conciergeThreadId) clearPending(null);
+        clearResync(frame.threadId);
+        clearResync(null);
+        renderThinking();
+      }
+      return;
+    }
+    if (frame.type === 'ack') {
+      const threadId = typeof frame.threadId === 'string' ? frame.threadId : null;
+      clearPending(threadId, frame.clientMsgId);
+      if (threadId === state.conciergeThreadId) clearPending(null, frame.clientMsgId);
       return;
     }
     if (frame.type === 'turn_started' || frame.type === 'turn_completed') {
       state.thinking = frame.type === 'turn_started';
+      if (!state.thinking) {
+        clearResync(frame.threadId || null);
+        clearResync(null);
+      }
       renderThinking();
     }
   }
 
   function uiMessage(message) {
+    const isUser = message.type === 'user' || (!message.catId && message.role !== 'cat');
     return {
       ...message,
-      role: message.role || (message.userId === 'default-user' || message.userId === 'owner' ? 'user' : 'cat'),
+      role: isUser ? 'user' : 'cat',
       text: message.text ?? message.content ?? '',
       catName: message.catName || message.catId || '',
+      timestamp: Number(message.timestamp) || 0,
     };
+  }
+
+  function sortedMessages(list) {
+    return [...list].sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+  }
+
+  function clearPending(threadId, clientMessageId, text) {
+    const remove = (list) =>
+      list.filter((message) => {
+        if (!message.pending) return true;
+        if (clientMessageId && message.clientMessageId === clientMessageId) return false;
+        return text ? message.text !== text : true;
+      });
+    if (threadId && state.messages[threadId]) state.messages[threadId] = remove(state.messages[threadId]);
+    state.concierge = remove(state.concierge);
+  }
+
+  function clearResync(threadId) {
+    const key = threadId || 'concierge';
+    const timers = state.resyncTimers.get(key);
+    if (!timers) return;
+    for (const timer of timers) clearTimeout(timer);
+    state.resyncTimers.delete(key);
+  }
+
+  function scheduleResync(threadId, kind) {
+    const key = threadId || 'concierge';
+    clearResync(key);
+    const timers = [6000, 15000, 30000].map((delay) =>
+      setTimeout(() => {
+        if (!state.thinking) return;
+        const op = kind === 'thread' ? 'thread.fetch' : 'sync.request';
+        const args = kind === 'thread' ? { threadId, limit: 30 } : {};
+        void sendUp({ op, args }).catch(() => {});
+      }, delay),
+    );
+    state.resyncTimers.set(key, timers);
   }
 
   function messageNode(message) {
@@ -297,7 +370,7 @@
 
   function renderMessages(container, list, optimistic) {
     container.replaceChildren();
-    for (const message of [...list, ...optimistic]) container.append(messageNode(message));
+    for (const message of sortedMessages([...list, ...optimistic])) container.append(messageNode(message));
     container.scrollTop = container.scrollHeight;
   }
 
@@ -501,13 +574,14 @@
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
-      state.concierge.push({ role: 'user', text, pending: true });
+      const clientMsgId = randomId('c');
+      state.concierge.push({ role: 'user', type: 'user', text, pending: true, clientMessageId: clientMsgId, timestamp: Date.now() });
       state.thinking = true;
       renderConcierge();
       renderThinking();
+      scheduleResync(null, 'sync');
       try {
-        await sendUp({ op: 'concierge.send', args: { text, clientMsgId: randomId('c') } });
-        setTimeout(() => void sendUp({ op: 'sync.request', args: {} }).catch(() => {}), 1200);
+        await sendUp({ op: 'concierge.send', args: { text, clientMsgId } });
       } catch {
         state.thinking = false;
         renderThinking();
@@ -520,20 +594,19 @@
       const text = input.value.trim();
       if (!text || !state.activeThreadId) return;
       input.value = '';
-      const list = state.messages[state.activeThreadId] || (state.messages[state.activeThreadId] = []);
-      list.push({ role: 'user', text, pending: true });
+      const threadId = state.activeThreadId;
+      const clientMsgId = randomId('t');
+      const list = state.messages[threadId] || (state.messages[threadId] = []);
+      list.push({ role: 'user', type: 'user', text, pending: true, clientMessageId: clientMsgId, timestamp: Date.now() });
       state.thinking = true;
       renderThread();
       const mentions = [...text.matchAll(/@([^\s]+)/g)].map((match) => match[1]);
+      scheduleResync(threadId, 'thread');
       try {
         await sendUp({
           op: 'thread.send',
-          args: { threadId: state.activeThreadId, text, ...(mentions.length ? { mentions } : {}), clientMsgId: randomId('t') },
+          args: { threadId, text, ...(mentions.length ? { mentions } : {}), clientMsgId },
         });
-        setTimeout(
-          () => void sendUp({ op: 'thread.fetch', args: { threadId: state.activeThreadId, limit: 30 } }).catch(() => {}),
-          1200,
-        );
       } catch {
         state.thinking = false;
         renderThread();

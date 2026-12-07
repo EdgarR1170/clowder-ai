@@ -43,6 +43,13 @@ export interface NtfyRelayBridgeOptions {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+  onStreamError?: (error: Error, status?: number) => void;
+}
+
+interface RelayHttpError extends Error {
+  status?: number;
 }
 
 function requireOp(payload: unknown): { op: RelayRpcOp; args: Record<string, unknown> } {
@@ -77,9 +84,11 @@ export class NtfyRelayBridge {
   private readonly now: () => number;
   private readonly allowedKids = new Set<string>();
   private downSeq = 0;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private pollInFlight = false;
   private cursor = '';
+  private running = false;
+  private streamAbort: AbortController | null = null;
+  private reconnectBaseMs: number;
+  private reconnectMaxMs: number;
 
   public constructor(options: NtfyRelayBridgeOptions) {
     if (!/^https:\/\//.test(options.serverUrl)) throw new Error('relay server must use https://');
@@ -87,6 +96,8 @@ export class NtfyRelayBridge {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.sleep = options.sleep ?? sleepDefault;
     this.now = options.now ?? Date.now;
+    this.reconnectBaseMs = options.reconnectBaseMs ?? 3000;
+    this.reconnectMaxMs = options.reconnectMaxMs ?? 30_000;
   }
 
   registerDevice(device: RelayDevice): void {
@@ -194,43 +205,100 @@ export class NtfyRelayBridge {
     if (!response.ok) throw new Error(`ntfy alert HTTP ${response.status}`);
   }
 
-  async pollOnce(): Promise<number> {
-    if (this.pollInFlight) return 0;
-    this.pollInFlight = true;
+  /**
+   * One long-lived NDJSON request. `?poll=1` is deliberately absent: ntfy holds
+   * this connection open and streams each published envelope as a line.
+   */
+  async streamOnce(): Promise<number> {
+    const topic = this.options.cipher.channels.upTopic;
+    const query = new URLSearchParams(this.cursor ? { since: this.cursor } : {});
+    const controller = new AbortController();
+    this.streamAbort = controller;
+    const response = await this.fetchImpl(
+      `${this.options.serverUrl.replace(/\/+$/, '')}/${topic}/json?${query.toString()}`,
+      { headers: { accept: 'application/x-ndjson' }, signal: controller.signal },
+    );
+    if (response.status === 429) {
+      const error = new Error('ntfy uplink HTTP 429') as RelayHttpError;
+      error.status = 429;
+      this.options.onStreamError?.(error, 429);
+      throw error;
+    }
+    if (!response.ok) {
+      const error = new Error(`ntfy uplink HTTP ${response.status}`) as RelayHttpError;
+      error.status = response.status;
+      this.options.onStreamError?.(error, response.status);
+      throw error;
+    }
+    if (!response.body) throw new Error('ntfy uplink response has no stream body');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let handled = 0;
     try {
-      const topic = this.options.cipher.channels.upTopic;
-      const query = new URLSearchParams({ poll: '1', ...(this.cursor ? { since: this.cursor } : {}) });
-      const response = await this.fetchImpl(
-        `${this.options.serverUrl.replace(/\/+$/, '')}/${topic}/json?${query.toString()}`,
-      );
-      if (!response.ok) throw new Error(`ntfy uplink HTTP ${response.status}`);
-      const body = await response.text();
-      let handled = 0;
-      for (const line of body.split('\n')) {
-        if (!line.trim()) continue;
-        const event = JSON.parse(line) as { id?: string; event?: string; message?: string };
-        if (event.id) this.cursor = event.id;
-        if (event.event && event.event !== 'message') continue;
-        if (!event.message) continue;
-        const envelope = JSON.parse(event.message) as RelayEnvelope;
-        await this.handleEnvelope(envelope);
-        handled++;
+      while (this.running) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let event: { id?: string; event?: string; message?: string };
+          try {
+            event = JSON.parse(line) as { id?: string; event?: string; message?: string };
+          } catch {
+            continue;
+          }
+          if (event.id) this.cursor = event.id;
+          if (event.event && event.event !== 'message') continue;
+          if (!event.message) continue;
+          try {
+            await this.handleEnvelope(JSON.parse(event.message) as RelayEnvelope);
+            handled++;
+          } catch (error) {
+            this.options.onStreamError?.(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
       }
-      return handled;
     } finally {
-      this.pollInFlight = false;
+      reader.releaseLock();
+      if (this.streamAbort === controller) this.streamAbort = null;
+    }
+    return handled;
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    void this.runStreamLoop();
+  }
+
+  private async runStreamLoop(): Promise<void> {
+    let backoff = this.reconnectBaseMs;
+    while (this.running) {
+      try {
+        await this.streamOnce();
+        backoff = this.reconnectBaseMs;
+      } catch (error) {
+        if (!this.running) return;
+        const status = (error as RelayHttpError).status;
+        const normalized = error instanceof Error ? error : new Error(String(error));
+        if (status !== 429) this.options.onStreamError?.(normalized, status);
+        await this.sleep(backoff);
+        backoff = Math.min(this.reconnectMaxMs, Math.max(this.reconnectBaseMs, backoff * 2));
+        continue;
+      }
+      if (!this.running) return;
+      // A cleanly ended ntfy stream is still a reconnect condition.
+      await this.sleep(backoff);
+      backoff = Math.min(this.reconnectMaxMs, Math.max(this.reconnectBaseMs, backoff * 2));
     }
   }
 
-  start(intervalMs = 1500): void {
-    if (this.pollTimer) return;
-    this.pollTimer = setInterval(() => {
-      void this.pollOnce().catch(() => {});
-    }, intervalMs);
-  }
-
   stop(): void {
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.pollTimer = null;
+    this.running = false;
+    this.streamAbort?.abort();
+    this.streamAbort = null;
   }
 }
