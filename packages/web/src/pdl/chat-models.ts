@@ -1082,7 +1082,17 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
     return parts.ids.map((_, i) => parts.item(i));
   };
   const chosen = () => sourceMessages().filter((item) => ui.picked[item.id]);
+  const admissionBlocked =
+    data.threadId === 'default' && !!input?.admission && (!input.admission.ready || !!input.admission.optionsLocked);
   const notices = () => [
+    ...(admissionBlocked
+      ? [
+          {
+            id: 'home-admission',
+            text: '草稿里的 @ 暂时无法解析，可直接修改或清空后重发',
+          },
+        ]
+      : []),
     ...(data.legacyDraft &&
     !locked() &&
     !data.input.trim() &&
@@ -1119,8 +1129,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
     !!data.composerOwnerPending ||
     !!data.sending ||
     data.preparingImages ||
-    data.uploadStatus === 'uploading' ||
-    (data.threadId === 'default' && !!input?.admission && (!input.admission.ready || !!input.admission.optionsLocked));
+    data.uploadStatus === 'uploading';
   const reply = () =>
     data.reply
       ? {
@@ -1573,7 +1582,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
             stop,
             stopping: false,
             // A message needs words or a context attachment; attachments alone are not one (the server refuses them).
-            disabled: locked() || (ui.whisper && !ui.whisperTo.length) || (empty && !stop),
+            disabled: locked() || admissionBlocked || (ui.whisper && !ui.whisperTo.length) || (empty && !stop),
             reason: data.readonly
               ? 'readonly'
               : data.preparingImages || data.uploadStatus === 'uploading'
