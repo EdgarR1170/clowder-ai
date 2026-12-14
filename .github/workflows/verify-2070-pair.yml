@@ -1,0 +1,60 @@
+name: PR 2070 shared frozen inputs
+on:
+  push:
+    branches: [verify/2070-frozen-windows]
+    paths:
+      - .github/workflows/verify-2070-pair.yml
+      - verify2070/pair.ps1
+      - verify2070/compare.cjs
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'EdgarR1170/clowder-ai'
+    runs-on: windows-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/checkout@v4
+        with:
+          ref: 174034b3dcf43009bb330314dacabb588c018da8
+          path: freeze
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare Inno and exact PR objects
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE) { throw 'Inno install failed' }
+          $compiler = @('C:\Program Files\Inno Setup 7\ISCC.exe','C:\Program Files (x86)\Inno Setup 6\ISCC.exe') | Where-Object {Test-Path $_} | Select-Object -First 1
+          if (!$compiler) { throw 'ISCC missing' }
+          "ISCC_EXE=$compiler" >> $env:GITHUB_ENV
+          git -C freeze fetch --no-tags --depth=1 "$pwd" 9b8b817ae0795676122f4f957e6e75ea89fd0c44
+          if ($LASTEXITCODE) {throw 'Missing head'}
+      - name: Freeze once with the baseline release pipeline
+        working-directory: freeze
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          CATCAFE_VERSION: 1.14.0.1
+        shell: pwsh
+        run: ./desktop/scripts/build-desktop.ps1 -SkipPortableZip
+      - name: Compile both installers from the same six directories and compare tar streams
+        shell: pwsh
+        run: ./verify2070/pair.ps1 -Source "$pwd/freeze" -Compiler $env:ISCC_EXE -Output "$env:RUNNER_TEMP/paired"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-candidates
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/paired/*/dist/ClowderAI-Setup-*.exe
+            ${{ runner.temp }}/paired/*.json
+      - name: Check native probes on the PR
+        run: node --test desktop/installer-preparation-log.test.js desktop/extract-runtime-archive.test.cjs desktop/verify-runtime-archives.test.mjs desktop/runtime-archive-progress.test.mjs desktop/generate-desktop-config.test.js
