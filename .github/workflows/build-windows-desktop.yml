@@ -1,11 +1,17 @@
 name: PR 2070 shared frozen inputs
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Paired comparison only (fixed input versions)"
+        required: true
+        default: '1.14.0'
+        type: string
 permissions:
   contents: read
 jobs:
   build:
-    if: github.repository == 'EdgarR1170/clowder-ai'
+    if: github.repository == 'EdgarR1170/clowder-ai' && github.ref == 'refs/heads/verify/2070-frozen-windows'
     runs-on: windows-latest
     timeout-minutes: 65
     steps:
@@ -53,3 +59,30 @@ jobs:
             ${{ runner.temp }}/paired/*.json
       - name: Check native probes on the PR
         run: node --test desktop/installer-preparation-log.test.js desktop/extract-runtime-archive.test.cjs desktop/verify-runtime-archives.test.mjs desktop/runtime-archive-progress.test.mjs desktop/generate-desktop-config.test.js
+  accept:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: verify2070
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-candidates
+          path: verify2070
+      - name: Install and verify desktop readiness
+        shell: powershell
+        run: |
+          ./verify2070/accept.ps1 -Case ${{ matrix.scenario }} -Evidence "$env:RUNNER_TEMP/results"
+      - name: Publish only the verification summary
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:RUNNER_TEMP/results" -Filter check.txt -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Content $_.FullName >> $env:GITHUB_STEP_SUMMARY }
