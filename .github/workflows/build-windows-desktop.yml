@@ -1,108 +1,55 @@
-name: Build Windows Desktop
-
-# Reusable workflow: builds Windows installer (.exe) and portable zip for
-# Clowder AI. Produces both ClowderAI-Setup-*.exe and ClowderAI-*.zip.
-#
-# Called by: release-desktop.yml (orchestrator)
-# Standalone: workflow_dispatch for dry-run verification
-#
-# F179: Desktop Installer Release Pipeline
-
+name: PR 2070 shared frozen inputs
 on:
-  workflow_call:
-    inputs:
-      version:
-        description: "Semver version (e.g. 0.10.1)"
-        required: true
-        type: string
-      upload-to-release:
-        description: "Attach artifacts to the triggering GitHub release"
-        required: false
-        type: boolean
-        default: false
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version (e.g. 0.10.1) — dry-run, artifacts only"
-        required: true
-        type: string
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
   build:
-    name: Windows Installer + Portable
+    if: github.repository == 'EdgarR1170/clowder-ai'
     runs-on: windows-latest
-    timeout-minutes: 60
-
+    timeout-minutes: 65
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
-
+      - uses: actions/checkout@v4
+        with:
+          ref: 174034b3dcf43009bb330314dacabb588c018da8
+          path: freeze
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
-
-      - name: Test desktop config metadata
-        run: node --test desktop/generate-desktop-config.test.js desktop/generate-desktop-config-behavior.test.js
-
-      - name: Install Inno Setup
-        # Inno Setup is required to compile cat-cafe.iss into the final .exe
-        # installer. windows-latest does not ship with it by default.
+      - name: Prepare Inno and exact PR objects
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
-          iscc.exe /? | Select-Object -First 1
-
-      - name: Test native installer preparation and menu behavior
-        shell: pwsh
-        run: |
-          $env:ISCC_EXE = @('C:\Program Files\Inno Setup 7\ISCC.exe', 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') |
-            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $env:ISCC_EXE) { throw 'Native Inno compiler was not found after installation' }
-          node --test desktop/installer-preparation-log.test.js desktop/installer-no-icons.test.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build Windows installer
+          if ($LASTEXITCODE) { throw 'Inno install failed' }
+          $compiler = @('C:\Program Files\Inno Setup 7\ISCC.exe','C:\Program Files (x86)\Inno Setup 6\ISCC.exe') | Where-Object {Test-Path $_} | Select-Object -First 1
+          if (!$compiler) { throw 'ISCC missing' }
+          "ISCC_EXE=$compiler" >> $env:GITHUB_ENV
+          git -C freeze fetch --no-tags --depth=1 "$pwd" 9b8b817ae0795676122f4f957e6e75ea89fd0c44
+          if ($LASTEXITCODE) {throw 'Missing head'}
+      - name: Freeze once with the baseline release pipeline
+        working-directory: freeze
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-          CATCAFE_VERSION: ${{ inputs.version }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CATCAFE_VERSION: 1.14.0.1
         shell: pwsh
-        run: |
-          .\desktop\scripts\build-desktop.ps1
-
-      - name: List build artifacts
+        run: ./desktop/scripts/build-desktop.ps1 -SkipPortableZip
+      - name: Compile both installers from the same six directories and compare tar streams
         shell: pwsh
-        run: Get-ChildItem dist\
-
-      - name: Upload installer to release
-        if: inputs.upload-to-release
-        uses: softprops/action-gh-release@v2
+        run: ./verify2070/pair.ps1 -Source "$pwd/freeze" -Compiler $env:ISCC_EXE -Output "$env:RUNNER_TEMP/paired"
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            dist/ClowderAI-Setup-*.exe
-            dist/ClowderAI-*.zip
-          fail_on_unmatched_files: true
-
-      - name: Upload installer as workflow artifact
-        if: ${{ !inputs.upload-to-release }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-installer-${{ inputs.version }}
-          path: dist/ClowderAI-Setup-*.exe
+          name: paired-candidates
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: error
-
-      - name: Upload portable zip as workflow artifact
-        if: ${{ !inputs.upload-to-release }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-portable-${{ inputs.version }}
-          path: dist/ClowderAI-*.zip
-          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/paired/*/dist/ClowderAI-Setup-*.exe
+            ${{ runner.temp }}/paired/*.json
+      - name: Check native probes on the PR
+        run: node --test desktop/installer-preparation-log.test.js desktop/extract-runtime-archive.test.cjs desktop/verify-runtime-archives.test.mjs desktop/runtime-archive-progress.test.mjs desktop/generate-desktop-config.test.js
